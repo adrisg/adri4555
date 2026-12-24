@@ -34,6 +34,8 @@ Abre http://localhost:3000. La clave se crea en https://platform.claude.com. Tie
 
 ## Instalarlo con Docker
 
+**En Proxmox, todo automático:** `deploy/proxmox.sh`, ejecutado como root en la consola del nodo, crea la máquina virtual, instala Docker y arranca la app. Después solo queda el paso 3. Para hacerlo a mano:
+
 **1. Máquina.** Necesitas Docker con Compose. En Proxmox, lo recomendable es una máquina virtual (Debian 12 o 13, 1 GB de memoria, 10 GB de disco, IP fija) mejor que un contenedor LXC.
 
 **2. Aplicación.** Copia el proyecto a la máquina y, dentro de su carpeta, ejecuta:
