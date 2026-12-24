@@ -570,6 +570,27 @@ function openCopy(recipe) {
   );
 }
 
+// Entre los pasos, una línea «# Salsa» indica que empieza otra parte del plato.
+const partName = (step) => /^#+\s*(.+)/.exec(step)?.[1];
+function stepParts(items) {
+  const parts = [];
+  let count = 0;
+  for (const item of items) {
+    const name = partName(item);
+    if (name || !parts.length) parts.push({ name, first: count + 1, steps: [] });
+    if (name) continue;
+    parts.at(-1).steps.push(item);
+    count++;
+  }
+  return parts;
+}
+
+// Lo que va al final entre paréntesis, «(para la salsa)», se ve más suave que el ingrediente.
+function ingredientText(text) {
+  const [, main, use] = /^(.*\S)\s*\((para [^()]+)\)$/s.exec(text) ?? [null, text];
+  return el('span', {}, main, use && el('span', { className: 'use', textContent: use }));
+}
+
 async function recipeScreen(id) {
   const r = await api(`/recipes/${id}`);
   const facts = [
@@ -599,13 +620,17 @@ async function recipeScreen(id) {
           el('h2', { textContent: 'Ingredientes' }),
           r.ingredients.length
             ? el('ul', { className: 'ingredients' },
-                r.ingredients.map((i) => el('li', {}, el('label', {}, el('input', { type: 'checkbox' }), el('span', { textContent: i })))))
+                r.ingredients.map((i) => el('li', {}, el('label', {}, el('input', { type: 'checkbox' }), ingredientText(i)))))
             : el('p', { className: 'muted', textContent: 'La receta no traía los ingredientes.' }),
         ),
         el('section', {},
           el('h2', { textContent: 'Pasos' }),
           r.steps.length
-            ? el('ol', { className: 'steps' }, r.steps.map((s) => el('li', {}, el('span', { textContent: s }))))
+            ? stepParts(r.steps).map(({ name, first, steps }) => {
+                const list = el('ol', { className: 'steps', start: first }, steps.map((s) => el('li', {}, el('span', { textContent: s }))));
+                list.style.counterReset = `step ${first - 1}`;
+                return el('div', { className: 'part' }, name && el('h3', { textContent: name }), list);
+              })
             : el('p', { className: 'muted', textContent: 'La receta no traía los pasos.' }),
           r.notes && el('h2', { textContent: 'Notas' }),
           r.notes && el('p', { textContent: r.notes }),
@@ -638,7 +663,7 @@ async function recipeScreen(id) {
         }),
       ),
     ),
-    r.steps.length > 0 && el('div', { className: 'cook-bar' },
+    r.steps.some((s) => !partName(s)) && el('div', { className: 'cook-bar' },
       el('button', { className: 'primary', textContent: 'Empezar a cocinar', onclick: () => openCooking(r) }),
     ),
   ];
@@ -663,8 +688,8 @@ async function editScreen(id) {
   const prep = number('Preparación (min)', r.prepMinutes);
   const cook = number('Cocción (min)', r.cookMinutes);
   const total = number('Total (min)', r.totalMinutes);
-  const ingredients = area('Ingredientes', join(r.ingredients), 8, 'Uno por línea');
-  const steps = area('Pasos', join(r.steps), 10, 'Uno por línea, sin numerar');
+  const ingredients = area('Ingredientes', join(r.ingredients), 8, 'Uno por línea. Puedes añadir (para la salsa)');
+  const steps = area('Pasos', join(r.steps), 10, 'Uno por línea. Para separar partes, escribe por ejemplo: # Salsa');
   const utensils = me.utensils.map((name) => el('input', { type: 'checkbox', value: name, checked: r.utensils?.includes(name) ?? false }));
   const notes = area('Notas', r.notes ?? '', 3);
 
@@ -704,7 +729,9 @@ async function editScreen(id) {
 // ---------- Modo cocina ----------
 
 function openCooking(recipe) {
-  const { steps } = recipe;
+  const cookParts = stepParts(recipe.steps);
+  const steps = cookParts.flatMap((part) => part.steps);
+  const partOf = (index) => cookParts.findLast((part) => part.steps.length && part.first <= index + 1);
   const canSpeak = 'speechSynthesis' in window;
   let current = 0;
   let voice = canSpeak && localStorage.getItem('voz') !== 'no';
@@ -737,7 +764,10 @@ function openCooking(recipe) {
     if (!canSpeak) return;
     speechSynthesis.cancel();
     if (!voice) return;
-    utterance = new SpeechSynthesisUtterance(steps[current]);
+    // El nombre de la parte se dice solo al empezarla.
+    const { name, first } = partOf(current);
+    const startsPart = name && first === current + 1;
+    utterance = new SpeechSynthesisUtterance(startsPart ? `${name}. ${steps[current]}` : steps[current]);
     utterance.lang = recipe.language || 'es';
     speechSynthesis.speak(utterance);
   }
@@ -747,7 +777,7 @@ function openCooking(recipe) {
     current = index;
     [...progress.children].forEach((bit, i) => bit.classList.toggle('done', i <= current));
     stage.replaceChildren(
-      el('span', { textContent: `Paso ${current + 1} de ${steps.length}` }),
+      el('span', { textContent: [partOf(current).name, `Paso ${current + 1} de ${steps.length}`].filter(Boolean).join(' · ') }),
       el('p', { className: steps[current].length > 220 ? 'long' : '', textContent: steps[current] }),
     );
     stage.scrollTop = 0;

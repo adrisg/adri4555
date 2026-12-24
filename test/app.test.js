@@ -44,6 +44,12 @@ test('lee recetas con datos estructurados', () => {
   assert.deepEqual(recipe.steps, ['Pela las patatas.', 'Cuaja la tortilla.']);
 });
 
+test('conserva las secciones con nombre de la web', () => {
+  const section = (name, text) => ({ '@type': 'HowToSection', name, itemListElement: [{ '@type': 'HowToStep', text }] });
+  const { recipe } = parsePage(ld({ '@type': 'Recipe', name: 'Pollo', recipeIngredient: ['1 pollo'], recipeInstructions: [section('Pollo', 'Fríe.'), section('Salsa', 'Bate.')] }), 'https://a.example');
+  assert.deepEqual(recipe.steps, ['# Pollo', 'Fríe.', '# Salsa', 'Bate.']);
+});
+
 test('una página sin datos completos deja el texto para la IA', () => {
   const { recipe, text } = parsePage('<title>Sopa</title><script>x()</script><body><p>Hierve agua</p><script type="application/ld+json">{mal</script></body>', 'https://a.example');
   assert.equal(recipe, null);
@@ -160,14 +166,24 @@ test('petición a Claude: formato, resultado y errores', async () => {
   });
   try {
     const extract = createAi({ apiKey: 'prueba' });
-    reply = message({ found: true, ...AI_RECIPE });
-    assert.deepEqual(await extract({ text: 'hola', images: [{ mediaType: 'image/jpeg', data: 'AAAA' }] }), AI_RECIPE);
+    const { steps, ingredients, ...rest } = AI_RECIPE;
+    const answer = { ...rest, ingredients: ingredients.map((text) => ({ text, use: null })), parts: [{ name: 'Gazpacho', steps }] };
+    reply = message({ found: true, ...answer });
+    assert.deepEqual(await extract({ text: 'hola', images: [{ mediaType: 'image/jpeg', data: 'AAAA' }] }), AI_RECIPE, 'una sola parte no lleva título');
     assert.equal(sent.model, 'claude-haiku-5-5');
     assert.equal(sent.output_config.format.type, 'json_schema');
     assert.deepEqual(sent.messages[0].content.map((c) => c.type), ['image', 'text']);
-    reply = message({ found: false, ...AI_RECIPE });
+    reply = message({
+      found: true, ...answer,
+      ingredients: [{ text: '500 g de pollo', use: 'el pollo' }, { text: '1 yogur', use: 'la salsa' }],
+      parts: [{ name: 'Pollo', steps: ['Fríe el pollo.'] }, { name: '# Salsa:', steps: ['Bate el yogur.', ' '] }, { name: 'Vacía', steps: [] }],
+    });
+    const split = await extract({ text: 'hola' });
+    assert.deepEqual(split.ingredients, ['500 g de pollo (para el pollo)', '1 yogur (para la salsa)']);
+    assert.deepEqual(split.steps, ['# Pollo', 'Fríe el pollo.', '# Salsa', 'Bate el yogur.']);
+    reply = message({ found: false, ...answer });
     await assert.rejects(extract({ text: 'hola' }), { status: 422 });
-    reply = message({ found: true, ...AI_RECIPE }, 'refusal');
+    reply = message({ found: true, ...answer }, 'refusal');
     await assert.rejects(extract({ text: 'hola' }), { status: 502 });
     reply = { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'x' } } };
     await assert.rejects(extract({ text: 'hola' }), /clave de la IA/);

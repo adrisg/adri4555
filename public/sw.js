@@ -1,4 +1,4 @@
-const SHELL = 'app-v5';
+const SHELL = 'app-v6';
 const SHARED = 'compartido';
 const FILES = ['/', '/app.js', '/style.css', '/manifest.webmanifest', '/icon-192.png', '/bricolage.woff2'];
 

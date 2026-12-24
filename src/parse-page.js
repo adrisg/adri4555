@@ -83,7 +83,12 @@ function readSteps(node) {
   return list(node).flatMap((step) => {
     if (typeof step === 'string') return clean(step).split('\n').filter(Boolean);
     if (!step || typeof step !== 'object') return [];
-    if (step.itemListElement && !step.text) return readSteps(step.itemListElement);
+    if (step.itemListElement && !step.text) {
+      // Una sección con nombre, como «Para la salsa», es una parte del plato.
+      const name = list(step['@type']).includes('HowToSection') && clean(step.name).replace(/\s*\n\s*/g, ' ');
+      const steps = readSteps(step.itemListElement);
+      return name && steps.length ? [`# ${name}`, ...steps] : steps;
+    }
     return [clean(step.text) || clean(step.name)].filter(Boolean);
   });
 }
