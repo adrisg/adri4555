@@ -13,10 +13,14 @@ services:
       # Fijos dentro del contenedor; el puerto exterior se cambia con PORT en .env.
       PORT: 3000
       DB_PATH: /data/recetas.db
+      UPDATE_DIR: /actualizador
     ports:
       - "${PORT:-3000}:3000"
     volumes:
       - datos:/data
+      # Solo se usan si se activa el botón de actualizar (deploy/boton-actualizar.sh).
+      - ./actualizador/estado:/actualizador/estado:ro
+      - ./actualizador/pedido:/actualizador/pedido
     security_opt:
       - no-new-privileges:true
 volumes:

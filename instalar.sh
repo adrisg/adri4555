@@ -31,6 +31,7 @@ fi
 # Los códigos fijos de versiones anteriores ya no se usan.
 sed -i -E '/^(INVITE_CODE|ADMIN_CODE)=/d; /^# Código (que pide la app|para crear cuentas de administrador)/d' .env
 
+mkdir -p actualizador/estado actualizador/pedido
 export YTDLP_SEMANA; YTDLP_SEMANA=$(date +%G-%V)
 echo "Preparando Recetario. La primera vez tarda un poco."
 if ! docker compose up -d --build --wait --wait-timeout 90; then

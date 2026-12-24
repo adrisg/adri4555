@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { createAuth, hashPassword } from '../src/auth.js';
 import { createAi } from '../src/ai.js';
@@ -7,6 +10,7 @@ import { openDb } from '../src/db.js';
 import { UserError } from '../src/errors.js';
 import { assertAllowedUrl, fetchPage, isPublicAddress } from '../src/fetch-page.js';
 import { createImporter, findUrl } from '../src/import.js';
+import { createUpdates } from '../src/updates.js';
 import { detectUtensils } from '../src/utensils.js';
 import { parseDuration, parsePage } from '../src/parse-page.js';
 import { createQueue } from '../src/queue.js';
@@ -450,4 +454,34 @@ test('utensilios según los pasos', () => {
   assert.deepEqual(of('Fríe en la freidora.'), ['Freidora']);
   assert.deepEqual(of('Usa la olla exprés.'), ['Olla exprés']);
   assert.deepEqual(of('Mezcla y sirve con pan.'), []);
+});
+
+test('actualizar desde la app', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'actualizador-'));
+  try {
+    mkdirSync(join(dir, 'estado'));
+    mkdirSync(join(dir, 'pedido'));
+    const updates = createUpdates(dir);
+    assert.equal(updates.status(), null, 'sin activar');
+    assert.throws(() => updates.request('install'), { status: 404 });
+    const write = (fase) => writeFileSync(join(dir, 'estado', 'actual'), `fase=${fase}\nversion=abc\nfecha=1\ncomprobado=2\nerror=\nnovedad=Botón a=b\nnovedad=Otra\n`);
+    write('lista');
+    const status = updates.status();
+    assert.deepEqual([status.version, status.date, status.news, status.busy, status.error], ['abc', 1000, ['Botón a=b', 'Otra'], false, null]);
+    updates.request('install');
+    assert.ok(existsSync(join(dir, 'pedido', 'instalar')));
+    assert.deepEqual([updates.status().busy, updates.status().stuck], [true, false]);
+    utimesSync(join(dir, 'pedido', 'instalar'), 1, 1);
+    assert.equal(updates.status().stuck, true);
+    write('instalando');
+    assert.equal(updates.status().stuck, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const boss = await newAdmin('jefazo');
+  const plain = await newAccount('corriente');
+  assert.deepEqual((await call(boss, 'GET', '/update')).body, { update: null });
+  assert.equal((await plain('GET', '/update')).status, 403);
+  assert.equal((await plain('POST', '/update', { action: 'install' })).status, 403);
 });

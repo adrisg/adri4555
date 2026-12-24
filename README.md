@@ -54,6 +54,8 @@ bash instalar.sh
 
 Pide la clave de IA, arranca la app y muestra la dirección interna y, la primera vez, la contraseña del administrador. La clave y el puerto quedan en el archivo `.env`; si lo cambias, repite el comando.
 
+**Botón de actualizar (opcional).** `sudo bash deploy/boton-actualizar.sh activar` hace que la máquina busque versiones nuevas en la rama `main` cada 6 horas. Los administradores las ven en **Cuenta** y las instalan con un botón. La app no controla Docker: solo deja un aviso que recoge un servicio de la máquina. Si la versión nueva no arranca, se vuelve a la anterior. Se quita con `quitar` en lugar de `activar`.
+
 **3. nginx.** Android solo instala la app si hay **HTTPS**.
 
 - *nginx normal:* usa `deploy/nginx.conf` cambiando el dominio y la IP. Después:

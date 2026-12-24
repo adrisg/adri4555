@@ -400,9 +400,59 @@ function openPassword() {
   });
 }
 
+// Versión instalada y botón de actualizar. Mientras se instala, el servidor se reinicia y deja de responder un momento.
+function updateSection(first) {
+  const box = el('section');
+  let update = first;
+  let wanted = null; // Versión que había al pulsar «Actualizar».
+  const day = (ms) => new Date(ms).toLocaleString('es', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  const request = (action) => attempt(async () => {
+    if (action === 'install') wanted = update.version;
+    await send('POST', '/update', { action });
+    await refresh();
+  });
+  async function refresh() {
+    const screen = turn;
+    try {
+      ({ update } = await api('/update'));
+    } catch (err) {
+      // Sin respuesta, o con el error de nginx, es que se está reiniciando: se vuelve a preguntar.
+      if (err.status && err.status < 500) throw err;
+    }
+    if (screen !== turn) return;
+    if (!update) return box.remove();
+    if (wanted && !update.busy) {
+      if (update.version !== wanted) return location.reload();
+      wanted = null;
+    }
+    fill();
+  }
+  function fill() {
+    const { news, busy, installing, stuck, error } = update;
+    box.replaceChildren(...[
+      el('h2', { textContent: 'Versión de la app' }),
+      stuck
+        ? el('p', { className: 'error', textContent: 'El servidor no atiende la petición. Puede que el actualizador esté parado.' })
+        : busy
+          ? el('p', { className: 'busy' }, el('span', { className: 'spinner' }), installing ? 'Actualizando. Tarda unos minutos y la app se reiniciará.' : 'Buscando…')
+          : el('p', { textContent: news.length ? 'Hay una versión nueva:' : 'Tienes la última versión.' }),
+      !busy && news.length > 0 && el('ul', { className: 'news' }, news.map((n) => el('li', { textContent: n }))),
+      !busy && error && el('p', { className: 'error', textContent: error }),
+      el('p', { className: 'muted', textContent: `Instalada: ${update.version}, del ${day(update.date)}. Última comprobación: ${day(update.checkedAt)}.` }),
+      !busy && el('div', { className: 'manage' },
+        news.length > 0 && el('button', { className: 'primary', textContent: 'Actualizar', onclick: request('install') }),
+        el('button', { className: 'quiet', textContent: 'Buscar actualizaciones', onclick: request('check') }),
+      ),
+    ].filter(Boolean));
+    if (busy) poll(refresh);
+  }
+  fill();
+  return box;
+}
+
 async function accountScreen() {
   const { username, isAdmin } = me.user;
-  const [users, invitations] = isAdmin ? await Promise.all([api('/users'), api('/invitations')]) : [[], []];
+  const [users, invitations, { update }] = isAdmin ? await Promise.all([api('/users'), api('/invitations'), api('/update')]) : [[], [], {}];
   const date = (ms) => new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'long' });
   return [
     el('div', { className: 'narrow' },
@@ -441,6 +491,7 @@ async function accountScreen() {
           el('button', { className: 'quiet', textContent: 'Crear usuario', onclick: openNewUser }),
         ),
       ),
+      update && updateSection(update),
       el('div', { className: 'manage' },
         el('button', { className: 'quiet', textContent: 'Cambiar nombre', onclick: openUsername }),
         el('button', { className: 'quiet', textContent: 'Cambiar contraseña', onclick: openPassword }),
@@ -1027,6 +1078,11 @@ function showBar(page) {
     if (active) link.setAttribute('aria-current', 'page');
     return link;
   };
+  const account = tab('user', 'Cuenta', '#/cuenta', page === 'cuenta');
+  if (me.updateAvailable) {
+    account.classList.add('news-dot');
+    account.setAttribute('aria-label', 'Cuenta: hay una versión nueva');
+  }
   const add = iconButton('plus', 'Añadir receta', openAdd);
   add.className = 'primary';
   bar.replaceChildren(
@@ -1034,7 +1090,7 @@ function showBar(page) {
     tab('pan', 'Utensilios', '#/utensilios', page === 'utensilios'),
     add,
     tab('books', 'Recetarios', '#/recetarios', page.startsWith('recetario')),
-    tab('user', 'Cuenta', '#/cuenta', page === 'cuenta'),
+    account,
   );
   bar.hidden = page === 'receta';
 }

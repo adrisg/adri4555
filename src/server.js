@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { createAuth, normalizeUsername } from './auth.js';
 import { UserError } from './errors.js';
 import { sharedLink } from './import.js';
+import { createUpdates } from './updates.js';
 import { UTENSILS } from './utensils.js';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
@@ -25,6 +26,7 @@ const Credentials = z.object({ username: z.string().max(100), password: z.string
 const Signup = Credentials.extend({ code: z.string().max(200) });
 const NewUsername = z.object({ username: z.string().max(100) });
 const NewPassword = z.object({ current: z.string().max(200), next: z.string().max(200) });
+const UpdateAction = z.object({ action: z.enum(['check', 'install']) });
 const NewCookbook = z.object({ name: z.string().trim().min(1).max(60) });
 const NewMember = z.object({ username: z.string().max(100) });
 const Minutes = z.number().int().min(1).max(100_000).nullable();
@@ -55,7 +57,7 @@ const ImportBody = z.object({
     .optional(),
 });
 
-export function createApp({ db, queue }) {
+export function createApp({ db, queue, updates = createUpdates() }) {
   const auth = createAuth({ db });
 
   const cookieToken = (req) => /(?:^|;\s*)sesion=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
@@ -101,7 +103,12 @@ export function createApp({ db, queue }) {
   }
 
   const routes = [
-    ['GET', '/me', ({ user }) => ({ user, cookbooks: db.cookbooks(user.id), utensils: UTENSILS })],
+    ['GET', '/me', ({ user }) => ({
+      user,
+      cookbooks: db.cookbooks(user.id),
+      utensils: UTENSILS,
+      updateAvailable: user.isAdmin && Boolean(updates.status()?.news.length),
+    })],
     ['POST', '/logout', ({ req, res }) => {
       auth.logout(cookieToken(req));
       setCookie(req, res, '', 0);
@@ -111,6 +118,15 @@ export function createApp({ db, queue }) {
     }],
     ['POST', '/me/password', async ({ req, user }) => {
       await auth.changePassword(user, await readBody(req, NewPassword), cookieToken(req));
+    }],
+    // Con el botón de actualizar sin activar, update es null.
+    ['GET', '/update', ({ user }) => {
+      requireAdmin(user);
+      return { update: updates.status() };
+    }],
+    ['POST', '/update', async ({ req, user }) => {
+      requireAdmin(user);
+      updates.request((await readBody(req, UpdateAction)).action);
     }],
     ['GET', '/users', ({ user }) => {
       requireAdmin(user);
