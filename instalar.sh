@@ -22,12 +22,19 @@ if [ ! -e .env ]; then
   (umask 077; cat > .env <<EOF
 # Código que pide la app para crear una cuenta
 INVITE_CODE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+# Código para crear cuentas de administrador, que pueden crear usuarios
+ADMIN_CODE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 # Clave de https://platform.claude.com
 ANTHROPIC_API_KEY=$key
 # Puerto de este servidor al que apuntará nginx
 PORT=3000
 EOF
   )
+fi
+
+# Las instalaciones anteriores a los administradores no tienen este código.
+if ! grep -q '^ADMIN_CODE=' .env; then
+  printf '\n# Código para crear cuentas de administrador, que pueden crear usuarios\nADMIN_CODE=%s\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" >> .env
 fi
 
 export YTDLP_SEMANA; YTDLP_SEMANA=$(date +%G-%V)
@@ -45,4 +52,5 @@ port=$(value PORT)
 echo
 echo "Recetario está en marcha en http://$(hostname -I | cut -d' ' -f1):${port:-3000}"
 echo "Código de invitación: $(value INVITE_CODE)"
+echo "Código de administrador: $(value ADMIN_CODE)"
 [ -n "$(value ANTHROPIC_API_KEY)" ] || echo "Falta la clave de IA: escríbela en $PWD/.env y repite  bash instalar.sh"

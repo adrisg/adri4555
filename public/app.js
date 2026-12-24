@@ -254,7 +254,7 @@ function showLogin(creating = false) {
     autocomplete: creating ? 'new-password' : 'current-password',
     minLength: creating ? 8 : 0,
   });
-  const code = field('Código de invitación', { autocomplete: 'off' });
+  const code = field('Código de invitación o de administrador', { autocomplete: 'off' });
   const form = el('form', {
     onsubmit: async (event) => {
       event.preventDefault();
@@ -288,21 +288,91 @@ function showLogin(creating = false) {
   username.input.focus();
 }
 
-function accountScreen() {
+// Panel con un formulario: si algo falla, el error se ve dentro y no se pierde lo escrito.
+function openForm(title, detail, fields, action, submit) {
+  const problem = el('p', { className: 'error', hidden: true });
+  problem.setAttribute('role', 'alert');
+  const button = el('button', { textContent: action });
+  const sheet = openSheet(title,
+    detail && el('p', { className: 'muted', textContent: detail }),
+    el('form', {
+      onsubmit: async (event) => {
+        event.preventDefault();
+        problem.hidden = button.disabled = true;
+        try {
+          await submit();
+          sheet.close();
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          problem.textContent = err.message;
+          problem.hidden = false;
+        } finally {
+          button.disabled = false;
+        }
+      },
+    }, fields.map((f) => f.row), problem, button),
+  );
+}
+
+function openNewUser() {
+  const username = field('Nombre de usuario', { autocapitalize: 'none', autocomplete: 'off', maxLength: 30 });
+  // Se ve al escribirla porque hay que dársela a la otra persona.
+  const password = field('Contraseña (mínimo 8 caracteres)', { autocapitalize: 'none', autocomplete: 'off', minLength: 8, spellcheck: false });
+  openForm('Nuevo usuario', 'Dale estos datos a la persona. Podrá cambiar la contraseña en Cuenta.', [username, password], 'Crear usuario', async () => {
+    await send('POST', '/users', { username: username.input.value, password: password.input.value });
+    await render();
+    say('Usuario creado.');
+  });
+}
+
+function openAdminCode() {
+  const code = field('Código de administrador', { autocapitalize: 'none', autocomplete: 'off' });
+  openForm('Ser administrador', 'Los administradores pueden crear usuarios.', [code], 'Continuar', async () => {
+    await send('POST', '/me/admin', { code: code.input.value });
+    await render();
+    say('Ya eres administrador.');
+  });
+}
+
+function openPassword() {
+  const current = field('Contraseña actual', { type: 'password', autocomplete: 'current-password' });
+  const next = field('Contraseña nueva (mínimo 8 caracteres)', { type: 'password', autocomplete: 'new-password', minLength: 8 });
+  openForm('Cambiar contraseña', 'Se cerrará la sesión en tus otros dispositivos.', [current, next], 'Cambiar contraseña', async () => {
+    await send('POST', '/me/password', { current: current.input.value, next: next.input.value });
+    say('Contraseña cambiada.');
+  });
+}
+
+async function accountScreen() {
+  const { username, isAdmin } = me.user;
+  const users = isAdmin ? await api('/users') : [];
   return [
     el('div', { className: 'narrow' },
-      el('h1', { textContent: me.user.username }),
+      el('h1', { textContent: username }),
+      isAdmin && el('p', { className: 'muted', textContent: 'Administrador' }),
       el('p', { textContent: 'Para que te añadan a un recetario, di este nombre de usuario.' }),
-      el('button', {
-        className: 'quiet',
-        textContent: 'Cerrar sesión',
-        onclick: attempt(async () => {
-          await send('POST', '/logout');
-          await caches.delete(SHARED);
-          history.replaceState(null, '', '/');
-          showLogin();
+      isAdmin && el('section', {},
+        el('h2', { textContent: 'Usuarios' }),
+        el('ul', { className: 'people' }, users.map((u) => el('li', {},
+          cover(u.username),
+          el('span', { textContent: u.username + (u.isAdmin ? ' (administrador)' : '') }),
+        ))),
+        el('button', { className: 'quiet', onclick: openNewUser }, icon('plus'), 'Nuevo usuario'),
+      ),
+      el('div', { className: 'manage' },
+        el('button', { className: 'quiet', textContent: 'Cambiar contraseña', onclick: openPassword }),
+        !isAdmin && el('button', { className: 'quiet', textContent: 'Tengo código de administrador', onclick: openAdminCode }),
+        el('button', {
+          className: 'quiet',
+          textContent: 'Cerrar sesión',
+          onclick: attempt(async () => {
+            await send('POST', '/logout');
+            await caches.delete(SHARED);
+            history.replaceState(null, '', '/');
+            showLogin();
+          }),
         }),
-      }),
+      ),
     ),
   ];
 }
@@ -867,7 +937,7 @@ async function render() {
     currentBook = me.cookbooks[0].id;
     if (page === 'receta' && sub === 'editar') nodes = await editScreen(id);
     else if (page === 'receta') nodes = await recipeScreen(id);
-    else if (page === 'cuenta') nodes = accountScreen();
+    else if (page === 'cuenta') nodes = await accountScreen();
     else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
     else if (page === 'recetarios') nodes = cookbooksScreen();
     else if (page === 'recetario' && sub === 'personas') nodes = await peopleScreen(id);

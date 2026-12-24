@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { after, before, test } from 'node:test';
+import { createAuth } from '../src/auth.js';
 import { createAi } from '../src/ai.js';
 import { openDb } from '../src/db.js';
 import { UserError } from '../src/errors.js';
@@ -209,7 +210,7 @@ before(() => {
     fetchPage: page,
   });
   queue = createQueue({ db, importer });
-  server = createApp({ db, inviteCode: 'codigo', queue }).listen(0);
+  server = createApp({ db, inviteCode: 'codigo', adminCode: 'jefe', queue }).listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
 });
 after(() => server.close());
@@ -257,6 +258,44 @@ async function add(user, payload) {
   await queue.idle();
   return (await user('GET', `/cookbooks/${job.cookbookId}/recipes`)).body[0];
 }
+
+test('administradores y contraseñas', async () => {
+  const signup = (username, code) => call('', 'POST', '/signup', { username, password: 'contraseña', code });
+  const { cookie: boss } = await signup('jefa', 'jefe');
+  const { cookie: plain } = await signup('normal', 'codigo');
+  assert.equal((await call(boss, 'GET', '/me')).body.user.isAdmin, true);
+  assert.equal((await call(plain, 'GET', '/me')).body.user.isAdmin, false);
+
+  const nuevo = { username: 'Nuevo', password: 'provisional' };
+  assert.equal((await call('', 'POST', '/users', nuevo)).status, 401);
+  assert.equal((await call(plain, 'POST', '/users', nuevo)).status, 403);
+  assert.equal((await call(plain, 'GET', '/users')).status, 403);
+  assert.equal((await call(boss, 'POST', '/users', { ...nuevo, password: 'corta' })).status, 400);
+  const created = await call(boss, 'POST', '/users', { ...nuevo, isAdmin: true });
+  assert.deepEqual([created.status, created.cookie], [200, undefined], 'quien lo crea conserva su sesión');
+  assert.equal((await call(boss, 'POST', '/users', nuevo)).status, 409);
+  const listed = (await call(boss, 'GET', '/users')).body.find((u) => u.username === 'nuevo');
+  assert.deepEqual(Object.keys(listed), ['id', 'username', 'isAdmin']);
+  assert.equal(listed.isAdmin, false);
+
+  assert.equal((await call(plain, 'POST', '/me/admin', { code: 'codigo' })).status, 403);
+  assert.equal((await call(plain, 'POST', '/me/admin', { code: 'jefe' })).status, 200);
+  assert.equal((await call(plain, 'GET', '/users')).status, 200);
+
+  const login = (password) => call('', 'POST', '/login', { username: 'nuevo', password });
+  const [one, other] = [(await login('provisional')).cookie, (await login('provisional')).cookie];
+  assert.equal((await call(one, 'POST', '/me/password', { current: 'mal', next: 'definitiva' })).status, 403);
+  assert.equal((await call(one, 'POST', '/me/password', { current: 'provisional', next: 'definitiva' })).status, 200);
+  assert.equal((await call(one, 'GET', '/me')).status, 200);
+  assert.equal((await call(other, 'GET', '/me')).status, 401);
+  assert.equal((await login('provisional')).status, 401);
+  assert.equal((await login('definitiva')).status, 200);
+});
+
+test('sin código de administrador configurado nadie puede serlo', async () => {
+  const auth = createAuth({ db: openDb(':memory:'), inviteCode: 'codigo' });
+  for (const code of ['', 'undefined']) await assert.rejects(auth.signup({ username: 'ana', password: 'contraseña', code }), { status: 403 });
+});
 
 test('recetarios compartidos y permisos', async () => {
   const [ana, luis, intruso] = await Promise.all(['ana', 'luis', 'intruso'].map(newAccount));

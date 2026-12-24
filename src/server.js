@@ -23,6 +23,8 @@ const MAX_BODY = 20 * 1024 * 1024;
 
 const Credentials = z.object({ username: z.string().max(100), password: z.string().max(200) });
 const Signup = Credentials.extend({ code: z.string().max(200) });
+const AdminCode = z.object({ code: z.string().max(200) });
+const NewPassword = z.object({ current: z.string().max(200), next: z.string().max(200) });
 const NewCookbook = z.object({ name: z.string().trim().min(1).max(60) });
 const NewMember = z.object({ username: z.string().max(100) });
 const Minutes = z.number().int().min(1).max(100_000).nullable();
@@ -53,8 +55,8 @@ const ImportBody = z.object({
     .optional(),
 });
 
-export function createApp({ db, inviteCode, queue }) {
-  const auth = createAuth({ db, inviteCode });
+export function createApp({ db, inviteCode, adminCode, queue }) {
+  const auth = createAuth({ db, inviteCode, adminCode });
 
   const cookieToken = (req) => /(?:^|;\s*)sesion=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
   function setCookie(req, res, token, maxAge) {
@@ -94,11 +96,29 @@ export function createApp({ db, inviteCode, queue }) {
     return recipe;
   }
 
+  function requireAdmin(user) {
+    if (!user.isAdmin) throw new UserError(403, 'Solo puede hacerlo un administrador.');
+  }
+
   const routes = [
     ['GET', '/me', ({ user }) => ({ user, cookbooks: db.cookbooks(user.id), utensils: UTENSILS })],
     ['POST', '/logout', ({ req, res }) => {
       auth.logout(cookieToken(req));
       setCookie(req, res, '', 0);
+    }],
+    ['POST', '/me/admin', async ({ req, user }) => {
+      auth.becomeAdmin(user, (await readBody(req, AdminCode)).code);
+    }],
+    ['POST', '/me/password', async ({ req, user }) => {
+      await auth.changePassword(user, await readBody(req, NewPassword), cookieToken(req));
+    }],
+    ['GET', '/users', ({ user }) => {
+      requireAdmin(user);
+      return db.users();
+    }],
+    ['POST', '/users', async ({ req, user }) => {
+      requireAdmin(user);
+      await auth.createAccount(await readBody(req, Credentials));
     }],
     ['POST', '/cookbooks', async ({ req, user }) => {
       const { name } = await readBody(req, NewCookbook, 'Escribe un nombre de hasta 60 caracteres.');

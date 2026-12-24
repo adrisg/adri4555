@@ -16,6 +16,7 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 ## Cuentas y recetarios
 
 - Para crear una cuenta hace falta el código de invitación (`INVITE_CODE`). Dáselo solo a quien quieras dejar entrar: el gasto de IA de todas las cuentas va a tu clave.
+- Quien se registra con el código de administrador (`ADMIN_CODE`) es administrador y puede crear usuarios en **Cuenta**. Una cuenta que ya existe puede usar ese código ahí mismo.
 - Cada cuenta tiene un recetario privado, **Mis recetas**. Ahí llega todo lo que compartes desde otras apps.
 - Puedes crear más recetarios y añadir cuentas por su nombre de usuario. Todos sus miembros ven las recetas y añaden otras.
 - Borra una receta quien la añadió o quien creó el recetario.
@@ -48,7 +49,7 @@ Abre http://localhost:3000. La clave se crea en https://platform.claude.com. Tie
 bash instalar.sh
 ```
 
-Pide la clave de IA, arranca la app y muestra la dirección interna y el código de invitación. Todo queda en el archivo `.env`; si lo cambias, repite el comando.
+Pide la clave de IA, arranca la app y muestra la dirección interna y los códigos de invitación y de administrador. Todo queda en el archivo `.env`; si lo cambias, repite el comando.
 
 **3. nginx.** Android solo instala la app si hay **HTTPS**.
 

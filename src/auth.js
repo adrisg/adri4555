@@ -31,7 +31,7 @@ function createLimiter(max = 10, windowMs = 10 * 60_000) {
 
 export const normalizeUsername = (name) => name.trim().replace(/^@/, '').toLowerCase();
 
-export function createAuth({ db, inviteCode }) {
+export function createAuth({ db, inviteCode, adminCode }) {
   const limiter = createLimiter();
   const dummy = hashPassword(randomBytes(16).toString('hex'));
 
@@ -41,22 +41,53 @@ export function createAuth({ db, inviteCode }) {
     return token;
   }
 
+  const matches = (code, expected) => Boolean(expected) && timingSafeEqual(sha(code.trim()), sha(expected));
+
+  async function newPassword(password) {
+    if (password.length < 8) throw new UserError(400, 'La contraseña debe tener al menos 8 caracteres.');
+    return hashPassword(password);
+  }
+
+  async function createAccount({ username, password }, isAdmin) {
+    const name = normalizeUsername(username);
+    if (!/^[\p{L}\p{N}._-]{3,30}$/u.test(name)) {
+      throw new UserError(400, 'El nombre debe tener de 3 a 30 letras, números, puntos o guiones.');
+    }
+    const hash = await newPassword(password);
+    if (db.findUser(name)) throw new UserError(409, 'Ese nombre ya está en uso.');
+    return db.createUser(name, hash, isAdmin);
+  }
+
   return {
+    createAccount: (credentials) => createAccount(credentials, false),
+    // Para cuentas que ya existían: el código de administrador las asciende.
+    becomeAdmin(user, code) {
+      const key = `administrador:${user.id}`;
+      limiter.check(key);
+      if (!matches(code, adminCode)) {
+        limiter.fail(key);
+        throw new UserError(403, 'El código de administrador no es correcto.');
+      }
+      db.makeAdmin(user.id);
+    },
+    async changePassword(user, { current, next }, token) {
+      const key = `contraseña:${user.id}`;
+      limiter.check(key);
+      if (!(await checkPassword(current, db.findUser(user.username).password))) {
+        limiter.fail(key);
+        throw new UserError(403, 'La contraseña actual no es correcta.');
+      }
+      db.setPassword(user.id, await newPassword(next), sha(token).toString('hex'));
+    },
     maxAge: SESSION_MS / 1000,
     async signup({ username, password, code }) {
       limiter.check('alta');
-      if (!timingSafeEqual(sha(code.trim()), sha(inviteCode))) {
+      const isAdmin = matches(code, adminCode);
+      if (!isAdmin && !matches(code, inviteCode)) {
         limiter.fail('alta');
-        throw new UserError(403, 'El código de invitación no es correcto.');
+        throw new UserError(403, 'El código no es correcto.');
       }
-      const name = normalizeUsername(username);
-      if (!/^[\p{L}\p{N}._-]{3,30}$/u.test(name)) {
-        throw new UserError(400, 'El nombre debe tener de 3 a 30 letras, números, puntos o guiones.');
-      }
-      if (password.length < 8) throw new UserError(400, 'La contraseña debe tener al menos 8 caracteres.');
-      const hash = await hashPassword(password);
-      if (db.findUser(name)) throw new UserError(409, 'Ese nombre ya está en uso.');
-      return startSession(db.createUser(name, hash));
+      return startSession(await createAccount({ username, password }, isAdmin));
     },
     async login({ username, password }) {
       const name = normalizeUsername(username);

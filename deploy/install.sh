@@ -60,6 +60,9 @@ DB_PATH=/var/lib/recetario/recetas.db
 EOF
   )
 fi
+if ! grep -q '^ADMIN_CODE=' "$CONF"; then
+  printf '\n# Código para crear cuentas de administrador, que pueden crear usuarios\nADMIN_CODE=%s\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" >> "$CONF"
+fi
 
 echo "4/4 Servicio"
 install -m 644 "$SRC/deploy/recetario.service" /etc/systemd/system/recetario.service
@@ -71,6 +74,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
     echo
     echo "Recetario está en marcha en http://$(hostname -I | cut -d' ' -f1):3000"
     echo "Código de invitación: $(sed -n 's/^INVITE_CODE=//p' "$CONF")"
+    echo "Código de administrador: $(sed -n 's/^ADMIN_CODE=//p' "$CONF")"
     grep -q '^ANTHROPIC_API_KEY=.' "$CONF" || echo "Falta la clave de IA: nano $CONF  y después  systemctl restart recetario"
     exit 0
   fi

@@ -59,6 +59,10 @@ export function openDb(path) {
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
+  // Las bases anteriores a los administradores no tienen esta columna.
+  if (!all('PRAGMA table_info(users)').some((c) => c.name === 'is_admin')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
+  }
   function transaction(work) {
     db.exec('BEGIN');
     try {
@@ -108,18 +112,31 @@ export function openDb(path) {
   const api = {
     // Cuentas
     findUser: (username) => get('SELECT * FROM users WHERE username = ?', username),
-    createUser: (username, password) =>
+    createUser: (username, password, isAdmin = false) =>
       transaction(() => {
-        const id = run('INSERT INTO users (username, password) VALUES (?, ?)', username, password).lastInsertRowid;
+        const id = run('INSERT INTO users (username, password, is_admin) VALUES (?, ?, ?)', username, password, isAdmin ? 1 : 0).lastInsertRowid;
         createCookbook('Mis recetas', id, 1);
         return id;
+      }),
+    makeAdmin: (id) => run('UPDATE users SET is_admin = 1 WHERE id = ?', id),
+    users: () => all('SELECT id, username, is_admin AS isAdmin FROM users ORDER BY username').map((u) => ({ ...u, isAdmin: Boolean(u.isAdmin) })),
+    // Cierra las demás sesiones: quien supiera la contraseña anterior se queda fuera.
+    setPassword: (id, password, keepSession) =>
+      transaction(() => {
+        run('UPDATE users SET password = ? WHERE id = ?', password, id);
+        run('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?', id, keepSession);
       }),
     addSession(tokenHash, userId, expiresAt) {
       run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
       run('INSERT INTO sessions VALUES (?, ?, ?)', tokenHash, userId, expiresAt);
     },
-    sessionUser: (tokenHash) =>
-      get('SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE token_hash = ? AND expires_at > ?', tokenHash, Date.now()),
+    sessionUser(tokenHash) {
+      const user = get(
+        'SELECT u.id, u.username, u.is_admin AS isAdmin FROM sessions s JOIN users u ON u.id = s.user_id WHERE token_hash = ? AND expires_at > ?',
+        tokenHash, Date.now(),
+      );
+      return user && { ...user, isAdmin: Boolean(user.isAdmin) };
+    },
     removeSession: (tokenHash) => run('DELETE FROM sessions WHERE token_hash = ?', tokenHash),
 
     // Recetarios: toda lectura pasa por la cuenta, así que solo se ven aquellos a los que pertenece.
