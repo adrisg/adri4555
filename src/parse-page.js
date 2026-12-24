@@ -142,5 +142,5 @@ export function parsePage(html, pageUrl) {
     .map((s) => s.trim())
     .filter(Boolean)
     .join('\n\n');
-  return { recipe, text, image: pageImage };
+  return { recipe, text, title: (meta('og:title') || page.title).trim(), image: pageImage };
 }

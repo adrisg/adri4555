@@ -19,6 +19,8 @@ const ICONS = {
   back: 'M15 5l-7 7 7 7',
   close: 'M6 6l12 12M18 6L6 18',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5',
+  pan: 'M3 10h12v3a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4zM15 11h6.500',
+  user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.500 20.500c0-4 3.500-6 7.500-6s7.500 2 7.500 6',
   camera: 'M4 8h4l1.5-3h5L16 8h4v11H4zM12 16.5a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z',
   people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-4 3-6 6.500-6s6.500 2 6.500 6M16 4.500a3.500 3.500 0 0 1 0 6.500M18 14.500c2.300.8 3.500 2.700 3.500 5.500',
   sound: 'M4 9.500v5h3.500L12 19V5L7.500 9.500zM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11',
@@ -132,18 +134,21 @@ function ask(title, detail, action) {
 
 // ---------- Importar ----------
 
-let importing = false;
-
+// Pone lo compartido en la cola del servidor y muestra el recetario, donde aparece su miniatura.
 async function importRecipe(payload) {
-  if (importing) throw new Error('Ya estoy leyendo otra receta. Espera un momento.');
-  importing = true;
-  try {
-    const { recipe, existing } = await send('POST', '/import', payload);
-    say(existing ? `Esta receta ya estaba en «${recipe.cookbookName}».` : `Receta guardada en «${recipe.cookbookName}».`);
-    location.hash = `#/receta/${recipe.id}`;
-  } finally {
-    importing = false;
+  const { recipe, job } = await send('POST', '/import', payload);
+  if (recipe) {
+    say(`Esta receta ya estaba en «${recipe.cookbookName}».`);
+    return go(`#/receta/${recipe.id}`);
   }
+  await go(bookLink(job.cookbookId));
+}
+
+const bookLink = (id) => (id === me.cookbooks[0].id ? '#/' : `#/recetario/${id}`);
+
+function go(hash) {
+  if ((location.hash || '#/') === hash) return render();
+  location.hash = hash;
 }
 
 // Las fotos del móvil son enormes: reducirlas ahorra datos y coste.
@@ -161,12 +166,13 @@ async function shrink(blob) {
   return { mediaType: 'image/jpeg', data: canvas.toDataURL('image/jpeg', 0.85).split(',')[1] };
 }
 
+let sharing = false;
 async function processShared() {
-  if (!('caches' in window) || importing || !(await caches.has(SHARED))) return;
+  if (!('caches' in window) || sharing || !(await caches.has(SHARED))) return;
   const cache = await caches.open(SHARED);
   const saved = await cache.match('/compartido/datos');
   if (!saved) return;
-  say('Leyendo la receta…', { busy: true });
+  sharing = true;
   try {
     const { images: count, ...payload } = await saved.json();
     const images = [];
@@ -182,6 +188,8 @@ async function processShared() {
         el('button', { textContent: 'Descartar', onclick: async () => { await caches.delete(SHARED); say(); } }),
       ],
     });
+  } finally {
+    sharing = false;
   }
 }
 
@@ -199,9 +207,9 @@ function openAdd() {
   async function submit(makePayload) {
     problem.hidden = true;
     read.disabled = pick.disabled = true;
-    read.replaceChildren('Leyendo la receta…');
     try {
-      await importRecipe({ ...(await makePayload()), cookbookId: Number(target.value) });
+      const payload = { ...(await makePayload()), cookbookId: Number(target.value) };
+      await importRecipe(payload);
       sheet.close();
     } catch (err) {
       if (err.status === 401) return showLogin();
@@ -209,7 +217,6 @@ function openAdd() {
       problem.hidden = false;
     } finally {
       read.disabled = pick.disabled = false;
-      read.replaceChildren('Leer receta');
       photo.value = '';
     }
   }
@@ -235,12 +242,6 @@ let currentBook = null;
 function field(label, props) {
   const input = el('input', { required: true, ...props });
   return { input, row: el('label', {}, label, input) };
-}
-
-function avatar() {
-  const link = el('a', { href: '#/cuenta', className: 'button round avatar', textContent: [...me.user.username][0] });
-  link.setAttribute('aria-label', `Tu cuenta: ${me.user.username}`);
-  return link;
 }
 
 function showLogin(creating = false) {
@@ -289,7 +290,6 @@ function showLogin(creating = false) {
 
 function accountScreen() {
   return [
-    el('div', { className: 'top' }, iconLink('back', 'Volver', '#/')),
     el('div', { className: 'narrow' },
       el('h1', { textContent: me.user.username }),
       el('p', { textContent: 'Para que te añadan a un recetario, di este nombre de usuario.' }),
@@ -309,7 +309,7 @@ function accountScreen() {
 
 function cookbooksScreen() {
   return [
-    el('div', { className: 'top' }, el('h1', { textContent: 'Recetarios' }), avatar()),
+    el('div', { className: 'top' }, el('h1', { textContent: 'Recetarios' })),
     el('ul', { className: 'books' },
       me.cookbooks.map((b) => el('li', {},
         el('a', { className: 'book', href: `#/recetario/${b.id}` },
@@ -396,18 +396,96 @@ async function peopleScreen(id) {
   ];
 }
 
+const recipeCard = (r) => el('li', {},
+  el('a', { className: 'card', href: `#/receta/${r.id}` },
+    cover(r.title, r.image),
+    el('strong', { textContent: r.title }),
+    el('span', { className: 'muted', textContent: minutes(r.totalMinutes) ?? plural(r.ingredients.length, 'ingrediente', 'ingredientes') }),
+  ),
+);
+
+function jobCard(job, refresh) {
+  const failed = job.status === 'failed';
+  const box = cover(job.title, job.image);
+  box.classList.add('pending');
+  if (!failed) box.append(el('span', { className: job.status === 'reading' ? 'spinner' : 'dots' }));
+  const act = (method, path) => attempt(async () => {
+    await send(method, path);
+    await refresh();
+  });
+  return el('li', { className: 'card' },
+    box,
+    el('strong', { textContent: job.title }),
+    el('span', { className: failed ? 'error' : 'muted', textContent: failed ? job.error : job.status === 'reading' ? 'Leyendo…' : 'En cola' }),
+    el('div', { className: 'job-actions' },
+      failed && el('button', { textContent: 'Reintentar', onclick: act('POST', `/jobs/${job.id}/retry`) }),
+      el('button', { textContent: failed ? 'Descartar' : 'Cancelar', onclick: act('DELETE', `/jobs/${job.id}`) }),
+    ),
+  );
+}
+
+// Pregunta por la cola mientras quede algo por leer y se siga en la misma pantalla.
+let pollTimer;
+function poll(work) {
+  clearTimeout(pollTimer);
+  const screen = turn;
+  pollTimer = setTimeout(async () => {
+    if (screen !== turn) return;
+    try {
+      if (document.visibilityState === 'visible') await work();
+      else poll(work);
+    } catch (err) {
+      if (err.status === 401) showLogin();
+      else poll(work);
+    }
+  }, 2500);
+}
+
+async function utensilsScreen(selected) {
+  const recipes = await api('/recipes');
+  // Una receta copiada en varios recetarios sale una sola vez.
+  const seen = new Set();
+  const unique = recipes.filter((r) => {
+    const key = r.sourceUrl ?? `${r.title}\n${r.ingredients.join('\n')}`;
+    return !seen.has(key) && seen.add(key);
+  });
+  const count = (name) => unique.filter((r) => r.utensils?.includes(name)).length;
+  const used = me.utensils.filter((name) => count(name) || name === selected);
+  const shown = selected ? unique.filter((r) => r.utensils?.includes(selected)) : unique.filter((r) => r.utensils?.length);
+  return [
+    el('div', { className: 'top' }, el('h1', { textContent: 'Utensilios' })),
+    used.length
+      ? el('div', { className: 'chips' }, used.map((name) => {
+          const chip = el('a', { className: 'chip', href: name === selected ? '#/utensilios' : utensilLink(name) }, name, el('span', { textContent: count(name) }));
+          if (name === selected) chip.setAttribute('aria-current', 'true');
+          return chip;
+        }))
+      : el('div', { className: 'empty' },
+          el('strong', { textContent: 'Aún no hay utensilios' }),
+          el('p', { className: 'muted', textContent: 'Aparecerán aquí al guardar recetas que usen horno, airfryer, sartén y otros.' })),
+    el('ul', { className: 'grid' }, shown.map(recipeCard)),
+  ];
+}
+const utensilLink = (name) => `#/utensilios/${encodeURIComponent(name)}`;
+
 async function cookbookScreen(id) {
   const book = id ? me.cookbooks.find((b) => b.id === Number(id)) : me.cookbooks[0];
   if (!book) throw new Error('No encuentro ese recetario.');
-  const recipes = await api(`/cookbooks/${book.id}/recipes`);
+  let [recipes, jobs] = await Promise.all([api(`/cookbooks/${book.id}/recipes`), api('/jobs')]);
   currentBook = book.id;
   const list = el('ul', { className: 'grid' });
   const none = el('div', { className: 'empty', hidden: true });
   const search = el('input', { type: 'search', placeholder: 'Buscar por nombre o ingrediente' });
   search.setAttribute('aria-label', 'Buscar recetas');
 
+  const searchBox = el('div', { className: 'search' }, icon('search'), search);
   const fill = (items) => {
-    none.hidden = items.length > 0;
+    // Al buscar solo salen recetas ya leídas.
+    const pending = search.value ? [] : jobs.filter((j) => j.cookbookId === book.id);
+    const busy = new Set(pending.map((j) => j.recipeId));
+    const empty = !items.length && !pending.length;
+    searchBox.hidden = !recipes.length;
+    none.hidden = !empty;
     none.replaceChildren(
       ...(search.value
         ? [el('strong', { textContent: 'Nada coincide con la búsqueda' })]
@@ -422,15 +500,25 @@ async function cookbookScreen(id) {
             el('button', { className: 'primary', textContent: 'Añadir receta', onclick: openAdd }),
           ]),
     );
-    list.replaceChildren(
-      ...items.map((r) => el('li', {},
-        el('a', { className: 'card', href: `#/receta/${r.id}` },
-          cover(r.title, r.image),
-          el('strong', { textContent: r.title }),
-          el('span', { className: 'muted', textContent: minutes(r.totalMinutes) ?? plural(r.ingredients.length, 'ingrediente', 'ingredientes') }),
-        ),
-      )),
-    );
+    list.replaceChildren(...pending.map((j) => jobCard(j, refresh)), ...items.filter((r) => !busy.has(r.id)).map(recipeCard));
+  };
+
+  const signature = () => JSON.stringify(jobs);
+  async function refresh() {
+    const screen = turn;
+    const before = signature();
+    const fresh = await api('/jobs');
+    // Si alguna ha salido de la cola, ya hay receta nueva que enseñar.
+    const finished = jobs.some((j) => !fresh.some((f) => f.id === j.id));
+    const latestRecipes = finished ? await api(`/cookbooks/${book.id}/recipes`) : recipes;
+    if (screen !== turn) return;
+    jobs = fresh;
+    recipes = latestRecipes;
+    if (signature() !== before && !search.value) fill(recipes);
+    watch();
+  }
+  const watch = () => {
+    if (jobs.some((j) => j.status !== 'failed')) poll(refresh);
   };
 
   let timer;
@@ -444,14 +532,15 @@ async function cookbookScreen(id) {
     }), 200);
   });
   fill(recipes);
+  watch();
 
   return [
     id && el('div', { className: 'top' },
       iconLink('back', 'Volver a recetarios', '#/recetarios'),
       !book.personal && el('a', { className: 'button quiet', href: `#/recetario/${book.id}/personas` }, icon('people'), plural(book.memberCount, 'persona', 'personas')),
     ),
-    id ? el('h1', { textContent: book.name }) : el('div', { className: 'top' }, el('h1', { textContent: book.name }), avatar()),
-    recipes.length > 0 && el('div', { className: 'search' }, icon('search'), search),
+    id ? el('h1', { textContent: book.name }) : el('div', { className: 'top' }, el('h1', { textContent: book.name })),
+    searchBox,
     none,
     list,
   ];
@@ -489,11 +578,12 @@ async function recipeScreen(id) {
     ['Cocción', minutes(r.cookMinutes)],
     ['Total', minutes(r.totalMinutes)],
   ].filter(([, value]) => value);
+  const utensils = r.utensils?.length > 0 && el('p', { className: 'chips' }, r.utensils.map((name) => el('a', { className: 'chip', href: utensilLink(name), textContent: name })));
 
   return [
     el('article', { className: 'recipe' },
       el('div', { className: 'top' },
-        iconLink('back', `Volver a ${r.cookbookName}`, r.cookbookId === me.cookbooks[0].id ? '#/' : `#/recetario/${r.cookbookId}`),
+        iconLink('back', `Volver a ${r.cookbookName}`, bookLink(r.cookbookId)),
         el('button', { className: 'quiet', textContent: 'Copiar a recetario', onclick: () => openCopy(r) }),
       ),
       r.image && cover(r.title, r.image),
@@ -503,6 +593,7 @@ async function recipeScreen(id) {
       facts.length > 0 && el('dl', { className: 'facts' },
         facts.map(([name, value]) => el('div', {}, el('dt', { textContent: name }), el('dd', { textContent: value }))),
       ),
+      utensils,
       el('div', { className: 'columns' },
         el('section', {},
           el('h2', { textContent: 'Ingredientes' }),
@@ -520,32 +611,28 @@ async function recipeScreen(id) {
           r.notes && el('p', { textContent: r.notes }),
         ),
       ),
+      r.sources?.length > 0 && el('p', { className: 'muted', textContent: `Leída de: ${r.sources.join(', ')}.` }),
       el('div', { className: 'manage' },
+        r.canEdit && el('a', { className: 'button quiet', href: `#/receta/${id}/editar`, textContent: 'Editar' }),
         r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
-        r.sourceUrl && r.canDelete && el('button', {
+        r.sourceUrl && r.canEdit && el('button', {
           className: 'quiet',
           textContent: 'Volver a leer',
-          onclick: attempt(async (event) => {
-            const button = event.currentTarget;
-            if (!(await ask('¿Volver a leer la receta?', 'Se sustituirá por una lectura nueva del enlace original.', 'Volver a leer'))) return;
-            button.disabled = true;
-            say('Leyendo la receta…', { busy: true });
-            try {
-              await send('POST', `/recipes/${id}/reread`);
-              if (location.hash === `#/receta/${id}`) await render();
-              say('Receta actualizada.');
-            } finally {
-              button.disabled = false;
-            }
+          onclick: attempt(async () => {
+            if (!(await ask('¿Volver a leer la receta?', r.edited
+              ? 'Se sustituirá por una lectura nueva y perderás los cambios que has hecho a mano.'
+              : 'Se sustituirá por una lectura nueva del enlace original.', 'Volver a leer'))) return;
+            await send('POST', `/recipes/${id}/reread`);
+            location.hash = bookLink(r.cookbookId);
           }),
         }),
-        r.canDelete && el('button', {
+        r.canEdit && el('button', {
           className: 'danger',
           textContent: 'Borrar receta',
           onclick: attempt(async () => {
             if (!(await ask('¿Borrar esta receta?', `«${r.title}» desaparecerá de «${r.cookbookName}».`, 'Borrar'))) return;
             await send('DELETE', `/recipes/${id}`);
-            location.hash = r.cookbookId === me.cookbooks[0].id ? '#/' : `#/recetario/${r.cookbookId}`;
+            location.hash = bookLink(r.cookbookId);
             say('Receta borrada.');
           }),
         }),
@@ -553,6 +640,63 @@ async function recipeScreen(id) {
     ),
     r.steps.length > 0 && el('div', { className: 'cook-bar' },
       el('button', { className: 'primary', textContent: 'Empezar a cocinar', onclick: () => openCooking(r) }),
+    ),
+  ];
+}
+
+async function editScreen(id) {
+  const r = await api(`/recipes/${id}`);
+  const back = `#/receta/${id}`;
+  const area = (label, value, rows, hint) => {
+    const input = el('textarea', { rows, value });
+    return { input, row: el('label', {}, label, hint && el('span', { className: 'hint', textContent: hint }), input) };
+  };
+  const number = (label, value) => field(label, { type: 'number', inputMode: 'numeric', min: 1, step: 1, required: false, value: value ? Math.round(value) : '' });
+  // Cada línea es un elemento, así que los saltos que hubiera dentro de uno pasan a ser espacios.
+  const join = (items) => items.map((i) => i.replace(/\s*\n\s*/g, ' ')).join('\n');
+  const split = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const minutesOf = (f) => (f.input.value ? Number(f.input.value) : null);
+
+  const title = field('Nombre', { maxLength: 200, value: r.title });
+  const summary = area('Resumen', r.summary ?? '', 2);
+  const servings = field('Para', { maxLength: 200, required: false, value: r.servings ?? '' });
+  const prep = number('Preparación (min)', r.prepMinutes);
+  const cook = number('Cocción (min)', r.cookMinutes);
+  const total = number('Total (min)', r.totalMinutes);
+  const ingredients = area('Ingredientes', join(r.ingredients), 8, 'Uno por línea');
+  const steps = area('Pasos', join(r.steps), 10, 'Uno por línea, sin numerar');
+  const utensils = me.utensils.map((name) => el('input', { type: 'checkbox', value: name, checked: r.utensils?.includes(name) ?? false }));
+  const notes = area('Notas', r.notes ?? '', 3);
+
+  return [
+    el('div', { className: 'top' }, iconLink('back', 'Volver sin guardar', back)),
+    el('div', { className: 'narrow' },
+      el('h1', { textContent: 'Editar receta' }),
+      el('form', {
+        onsubmit: attempt(async () => {
+          await send('PUT', `/recipes/${id}`, {
+            title: title.input.value,
+            summary: summary.input.value,
+            servings: servings.input.value,
+            prepMinutes: minutesOf(prep),
+            cookMinutes: minutesOf(cook),
+            totalMinutes: minutesOf(total),
+            ingredients: split(ingredients.input.value),
+            steps: split(steps.input.value),
+            utensils: utensils.filter((u) => u.checked).map((u) => u.value),
+            notes: notes.input.value,
+          });
+          location.replace(back);
+          say('Cambios guardados.');
+        }),
+      },
+      title.row, ingredients.row, steps.row, summary.row, servings.row,
+      el('div', { className: 'times' }, prep.row, cook.row, total.row),
+      el('fieldset', {}, el('legend', { textContent: 'Utensilios' }),
+        el('div', { className: 'chips' }, utensils.map((u) => el('label', { className: 'chip' }, u, u.value)))),
+      notes.row,
+      el('button', { textContent: 'Guardar cambios' }),
+      el('a', { className: 'button quiet', href: back, textContent: 'Cancelar' })),
     ),
   ];
 }
@@ -666,8 +810,10 @@ function showBar(page) {
   add.className = 'primary';
   bar.replaceChildren(
     tab('home', 'Recetas', '#/', !page),
+    tab('pan', 'Utensilios', '#/utensilios', page === 'utensilios'),
     add,
     tab('books', 'Recetarios', '#/recetarios', page.startsWith('recetario')),
+    tab('user', 'Cuenta', '#/cuenta', page === 'cuenta'),
   );
   bar.hidden = page === 'receta';
 }
@@ -681,8 +827,10 @@ async function render() {
   try {
     me = await api('/me');
     currentBook = me.cookbooks[0].id;
-    if (page === 'receta') nodes = await recipeScreen(id);
+    if (page === 'receta' && sub === 'editar') nodes = await editScreen(id);
+    else if (page === 'receta') nodes = await recipeScreen(id);
     else if (page === 'cuenta') nodes = accountScreen();
+    else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
     else if (page === 'recetarios') nodes = cookbooksScreen();
     else if (page === 'recetario' && sub === 'personas') nodes = await peopleScreen(id);
     else nodes = await cookbookScreen(page === 'recetario' ? id : null);

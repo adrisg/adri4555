@@ -6,7 +6,9 @@ import { openDb } from '../src/db.js';
 import { UserError } from '../src/errors.js';
 import { assertAllowedUrl, fetchPage, isPublicAddress } from '../src/fetch-page.js';
 import { createImporter, findUrl } from '../src/import.js';
+import { detectUtensils } from '../src/utensils.js';
 import { parseDuration, parsePage } from '../src/parse-page.js';
+import { createQueue } from '../src/queue.js';
 import { createApp } from '../src/server.js';
 
 const ld = (data) => `<html lang="es"><head><script type="application/ld+json">${JSON.stringify(data)}</script></head><body><p>Hola</p></body></html>`;
@@ -28,7 +30,7 @@ const TORTILLA = {
   ],
 };
 const AI_RECIPE = {
-  title: 'Gazpacho', summary: null, servings: null, prepMinutes: 10, cookMinutes: null, totalMinutes: 10,
+  title: 'Gazpacho', utensils: ['Batidora'], summary: null, servings: null, prepMinutes: 10, cookMinutes: null, totalMinutes: 10,
   ingredients: ['1 kg de tomates'], steps: ['Tritura.'], notes: null, language: 'es',
 };
 
@@ -93,17 +95,21 @@ test('importación: web, IA, duplicados y alternativas', async () => {
     if (url.includes('bloqueada')) throw new UserError(422, 'no');
     return { url, html: url.includes('ld') ? ld(TORTILLA) : '<body>Texto de receta</body>' };
   };
-  const video = { title: 'Gazpacho fácil', description: '1 kg de tomates', comments: ['Olvidé decir: sin pan'], subtitles: 'hoy vamos a triturar', image: null };
+  const video = { title: 'Gazpacho fácil', description: '1 kg de tomates', comments: ['Olvidé decir: sin pan'], subtitles: '', transcript: 'le pongo comino', frames: [{ mediaType: 'image/jpeg', data: 'AAAA' }], image: null };
   const readVideo = async (url) => (url.includes('privado') ? null : video);
   const { importRecipe } = createImporter({ db, extract, fetchPage, readVideo });
   const run = (shared) => importRecipe(shared, { userId, cookbookId });
 
   const first = await run({ text: 'Mira https://ld.example/r?utm_source=wa' });
-  assert.equal(first.existing, false);
   assert.match(calls[0].text, /<datos_de_la_receta>[^]*6 huevos/);
-  assert.equal(first.recipe.image, 'https://ld.example/tortilla.jpg');
+  assert.equal(first.image, 'https://ld.example/tortilla.jpg');
+  const before = calls.length;
   const again = await run({ url: 'https://ld.example/r' });
-  assert.deepEqual([again.existing, again.recipe.id], [true, first.recipe.id]);
+  assert.equal(again.id, first.id);
+  assert.equal(calls.length, before, 'no se vuelve a leer');
+
+  assert.equal(await importRecipe({ url: 'https://ld.example/descartada' }, { userId, cookbookId }, () => {}, () => false), null, 'descartada mientras se leía');
+  assert.equal(db.findByUrl(cookbookId, 'https://ld.example/descartada'), undefined);
 
   await run({ url: 'https://blog.example/' });
   assert.match(calls.at(-1).text, /Texto de receta/);
@@ -117,8 +123,10 @@ test('importación: web, IA, duplicados y alternativas', async () => {
   await assert.rejects(run({ text: ' ' }), { status: 400 });
 
   const fromVideo = await run({ url: 'https://youtu.be/abc?si=xyz' });
-  assert.equal(fromVideo.recipe.sourceUrl, 'https://youtu.be/abc');
-  for (const part of ['1 kg de tomates', 'sin pan', 'vamos a triturar']) assert.ok(calls.at(-1).text.includes(part));
+  assert.equal(fromVideo.sourceUrl, 'https://youtu.be/abc');
+  for (const part of ['1 kg de tomates', 'sin pan', 'le pongo comino']) assert.ok(calls.at(-1).text.includes(part));
+  assert.equal(calls.at(-1).images.length, 1);
+  assert.deepEqual(fromVideo.sources, ['descripción', 'audio', 'imágenes', 'comentarios del autor']);
   await run({ url: 'https://www.instagram.com/reel/privado' });
   assert.match(calls.at(-1).text, /<pagina>\nTexto de receta/, 'si el vídeo no se puede leer, se usa la página');
 
@@ -126,7 +134,7 @@ test('importación: web, IA, duplicados y alternativas', async () => {
   const noAi = createImporter({ db, extract: async () => { throw new UserError(503, 'sin IA'); }, fetchPage });
   assert.equal((await noAi.readLink('https://ld.example/otra')).title, 'Tortilla & cebolla');
   await assert.rejects(noAi.readLink('https://blog.example/otra'), { status: 503 });
-  db.updateRecipe(first.recipe.id, await noAi.readLink('https://ld.example/r'));
+  db.updateRecipe(first.id, await noAi.readLink('https://ld.example/r'));
 
   assert.equal(db.recipes(cookbookId, 'TORTILLA patátas').length, 1);
   assert.equal(db.recipes(cookbookId, '%').length, 0);
@@ -172,11 +180,20 @@ test('petición a Claude: formato, resultado y errores', async () => {
 
 let server;
 let base;
+let queue;
+let gate = Promise.resolve();
 before(() => {
   const db = openDb(':memory:');
   const page = async (url) => ({ url, html: '<p>Receta</p>' });
-  const importer = createImporter({ db, extract: async () => ({ ...AI_RECIPE }), fetchPage: page });
-  server = createApp({ db, inviteCode: 'codigo', importer }).listen(0);
+  const importer = createImporter({ db, extract: async ({ text }) => {
+      await gate;
+      if (text?.includes('mala')) throw new UserError(422, 'No encuentro ninguna receta.');
+      return { ...AI_RECIPE };
+    },
+    fetchPage: page,
+  });
+  queue = createQueue({ db, importer });
+  server = createApp({ db, inviteCode: 'codigo', queue }).listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
 });
 after(() => server.close());
@@ -217,12 +234,20 @@ test('cuentas: alta, entrada y cierre de sesión', async () => {
   assert.equal((await call('', 'POST', '/login', { username: 'eva', password: 'contraseña' })).status, 429);
 });
 
+// Pone algo en la cola, espera a que se lea y devuelve la receta.
+async function add(user, payload) {
+  const { status, body: { job } } = await user('POST', '/import', payload);
+  assert.equal(status, 200);
+  await queue.idle();
+  return (await user('GET', `/cookbooks/${job.cookbookId}/recipes`)).body[0];
+}
+
 test('recetarios compartidos y permisos', async () => {
   const [ana, luis, intruso] = await Promise.all(['ana', 'luis', 'intruso'].map(newAccount));
   const luisId = (await luis('GET', '/me')).body.user.id;
   const { id: personal } = (await ana('GET', '/me')).body.cookbooks[0];
   const { id: family } = (await ana('POST', '/cookbooks', { name: 'Familia' })).body;
-  const mine = (await ana('POST', '/import', { text: 'Gazpacho' })).body.recipe;
+  const mine = await add(ana, { text: 'Gazpacho' });
   assert.equal(mine.cookbookId, personal, 'lo compartido desde otras apps va al recetario privado');
 
   // Sin pertenecer, nada es visible ni modificable.
@@ -241,17 +266,27 @@ test('recetarios compartidos y permisos', async () => {
   const seen = (await luis('GET', `/cookbooks/${family}/recipes?q=tomate`)).body;
   assert.deepEqual(seen.map((r) => [r.id, r.addedBy]), [[copy.id, 'ana']]);
   assert.equal((await luis('GET', `/recipes/${mine.id}`)).status, 404, 'la original sigue siendo privada');
-  assert.equal((await luis('GET', `/recipes/${copy.id}`)).body.canDelete, false);
+  assert.equal((await luis('GET', `/recipes/${copy.id}`)).body.canEdit, false);
 
   // Un miembro añade recetas, pero no borra las ajenas ni gestiona el recetario.
-  const byLuis = (await luis('POST', '/import', { text: 'x', cookbookId: family })).body.recipe;
+  const byLuis = await add(luis, { text: 'x', cookbookId: family });
   assert.equal((await luis('DELETE', `/recipes/${copy.id}`)).status, 403);
   assert.equal((await luis('POST', `/cookbooks/${family}/members`, { username: 'intruso' })).status, 403);
   assert.equal((await luis('DELETE', `/cookbooks/${family}`)).status, 403);
-  const linked = (await ana('POST', '/import', { url: 'https://blog.example/x', cookbookId: family })).body.recipe;
+  const edit = { title: ' Gazpacho ', summary: '', servings: '4', prepMinutes: 5, cookMinutes: null, totalMinutes: null, ingredients: ['comino', ' '], steps: ['Tritura.'], utensils: ['Horno'], notes: null };
+  assert.equal((await luis('PUT', `/recipes/${copy.id}`, edit)).status, 403);
+  assert.equal((await intruso('PUT', `/recipes/${copy.id}`, edit)).status, 404);
+  assert.equal((await ana('PUT', `/recipes/${copy.id}`, { ...edit, title: ' ' })).status, 400);
+  assert.equal((await ana('PUT', `/recipes/${copy.id}`, { ...edit, utensils: ['Cohete'] })).status, 400);
+  assert.equal((await ana('PUT', `/recipes/${copy.id}`, edit)).status, 200);
+  const edited = (await luis('GET', `/cookbooks/${family}/recipes?q=comino`)).body[0];
+  assert.deepEqual([edited.title, edited.ingredients, edited.summary, edited.language], ['Gazpacho', ['comino'], null, 'es']);
+  const linked = await add(ana, { url: 'https://blog.example/x', cookbookId: family });
   assert.equal((await luis('POST', `/recipes/${linked.id}/reread`)).status, 403);
   assert.equal((await ana('POST', `/recipes/${copy.id}/reread`)).status, 400, 'no viene de un enlace');
   assert.equal((await ana('POST', `/recipes/${linked.id}/reread`)).status, 200);
+  await queue.idle();
+  assert.deepEqual((await luis('GET', '/recipes')).body.map((r) => r.id).sort(), [copy.id, byLuis.id, linked.id].sort(), 'solo las suyas');
   assert.equal((await ana('DELETE', `/recipes/${byLuis.id}`)).status, 200);
 
   assert.equal((await luis('DELETE', `/cookbooks/${family}/members/${luisId}`)).status, 200);
@@ -261,4 +296,60 @@ test('recetarios compartidos y permisos', async () => {
   assert.equal((await ana('GET', `/recipes/${mine.id}`)).status, 200);
   assert.equal((await ana('POST', '/import', { images: [{ mediaType: 'text/html', data: 'AAAA' }] })).status, 400);
   assert.equal((await fetch(`${base}/%2e%2e/src/index.js`)).status, 404);
+});
+
+test('cola de lectura', async () => {
+  const [eva, otro] = await Promise.all(['cola1', 'cola2'].map(newAccount));
+  let open;
+  gate = new Promise((resolve) => { open = resolve; });
+  const send = async (payload) => (await eva('POST', '/import', payload)).body.job;
+  const first = await send({ url: 'https://blog.example/1' });
+  const second = await send({ text: 'mala' });
+  const third = await send({ images: [{ mediaType: 'image/jpeg', data: 'AAAA' }] });
+  const cancelled = await send({ text: 'otra' });
+  assert.equal((await send({ url: 'https://blog.example/1' })).id, first.id, 'el mismo enlace no se repite');
+  assert.equal((await eva('POST', '/import', { text: ' ' })).status, 400);
+
+  const jobs = (await eva('GET', '/jobs')).body;
+  assert.deepEqual(jobs.map((j) => j.status), ['queued', 'queued', 'queued', 'reading']);
+  assert.equal(jobs[1].image, `/api/jobs/${third.id}/image`);
+  assert.deepEqual((await otro('GET', '/jobs')).body, []);
+  for (const [method, path] of [['DELETE', ''], ['POST', '/retry'], ['GET', '/image']]) {
+    assert.equal((await otro(method, `/jobs/${third.id}${path}`)).status, 404);
+  }
+  await eva('DELETE', `/jobs/${cancelled.id}`);
+  open();
+  await queue.idle();
+
+  const left = (await eva('GET', '/jobs')).body;
+  assert.deepEqual(left.map((j) => [j.id, j.status, j.error]), [[second.id, 'failed', 'No encuentro ninguna receta.']]);
+  assert.equal((await eva('GET', '/recipes')).body.length, 2);
+  await eva('POST', `/jobs/${second.id}/retry`);
+  await queue.idle();
+  assert.equal((await eva('GET', '/jobs')).body[0].status, 'failed');
+  await eva('DELETE', `/jobs/${second.id}`);
+  assert.deepEqual((await eva('GET', '/jobs')).body, []);
+});
+
+test('la cola sobrevive a un reinicio', async () => {
+  const db = openDb(':memory:');
+  const userId = db.createUser('ana', 'x');
+  const job = { userId, cookbookId: db.personalCookbook(userId).id, title: 'x', payload: { text: 'hola' } };
+  const [interrupted, crashes] = [db.addJob(job), db.addJob(job)];
+  db.updateJob(interrupted, { status: 'reading', attempts: 1 });
+  db.updateJob(crashes, { status: 'reading', attempts: 2 });
+  const later = createQueue({ db, importer: createImporter({ db, extract: async () => ({ ...AI_RECIPE }) }) });
+  later.start();
+  await later.idle();
+  assert.equal(db.allRecipes(userId).length, 1);
+  assert.deepEqual(db.jobs(userId).map((j) => [j.id, j.status]), [[crashes, 'failed']]);
+});
+
+test('utensilios según los pasos', () => {
+  const of = (...steps) => detectUtensils({ title: '', steps });
+  assert.deepEqual(of('Precalienta el horno.', 'Dora en una sartén.'), ['Horno', 'Sartén']);
+  assert.deepEqual(of('Cocina en la freidora de aire.'), ['Airfryer']);
+  assert.deepEqual(of('Fríe en la freidora.'), ['Freidora']);
+  assert.deepEqual(of('Usa la olla exprés.'), ['Olla exprés']);
+  assert.deepEqual(of('Mezcla y sirve con pan.'), []);
 });

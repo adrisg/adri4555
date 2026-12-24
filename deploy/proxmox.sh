@@ -47,7 +47,7 @@ main() {
   id=$(pvesh get /cluster/nextid | tr -dc 0-9)
   echo
   echo "Se va a crear la máquina virtual $id, llamada «recetario»:"
-  echo "  Debian 13, 2 núcleos, 1 GB de memoria, 10 GB de disco en $storage"
+  echo "  Debian 13, 2 núcleos, 3 GB de memoria, 12 GB de disco en $storage"
   echo "  Red $bridge, IP $cidr, puerta de enlace $gateway"
   sure=$(ask "Escribe si para continuar" "")
   [[ ${sure,,} =~ ^s[ií]?$ ]] || { echo "Cancelado. No se ha creado nada."; exit 0; }
@@ -63,13 +63,13 @@ main() {
   echo "2/4 Creando la máquina $id"
   mkdir -p /root/.ssh && chmod 700 /root/.ssh
   [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C recetario-vm -f "$KEY"
-  qm create "$id" --name recetario --ostype l26 --cores 2 --memory 1024 --onboot 1 \
+  qm create "$id" --name recetario --ostype l26 --cores 2 --cpu host --memory 3072 --onboot 1 \
     --net0 "virtio,bridge=$bridge" --scsihw virtio-scsi-pci --serial0 socket --vga serial0 >/dev/null
   trap "rm -rf '$tmp'; echo; echo 'No ha terminado. La máquina $id se queda como está; revísala o bórrala desde Proxmox.' >&2" EXIT
   qm set "$id" --scsi0 "$storage:0,import-from=$tmp/$IMAGE" >/dev/null
   qm set "$id" --ide2 "$storage:cloudinit" --boot order=scsi0 --ciuser debian --sshkeys "$KEY.pub" \
     --ipconfig0 "ip=$cidr,gw=$gateway" >/dev/null
-  qm disk resize "$id" scsi0 10G >/dev/null
+  qm disk resize "$id" scsi0 12G >/dev/null
   qm start "$id"
 
   echo "3/4 Esperando a que arranque (hasta 3 minutos)"

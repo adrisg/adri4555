@@ -2,9 +2,13 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
+const MEDIA_SCRIPT = fileURLToPath(new URL('../media/leer_video.py', import.meta.url));
+// Lo que dura una receta corta de Instagram o TikTok; los vídeos más largos suelen traer subtítulos.
+const MAX_WATCH_SECONDS = 300;
 const HOSTS = ['youtube.com', 'youtu.be', 'tiktok.com', 'instagram.com', 'facebook.com', 'fb.watch'];
 
 export function isVideoUrl(address) {
@@ -57,12 +61,44 @@ export function authorComments(info) {
 }
 
 // Lee la ficha de un vídeo sin descargarlo. Devuelve null si no se puede, para probar entonces con la página.
-export function createVideoReader(command = 'yt-dlp') {
+// python y whisperDir sirven para ver y escuchar los vídeos cortos; sin ellos solo se lee el texto.
+export function createVideoReader({ command = 'yt-dlp', python, whisperDir } = {}) {
+  // De uno en uno: transcribir ocupa mucha memoria.
+  let queue = Promise.resolve();
+  const oneAtATime = (work) => {
+    const result = queue.then(work);
+    queue = result.catch(() => {});
+    return result;
+  };
+
   const common = ['--ignore-config', '--no-plugin-dirs', '--no-cache-dir', '--no-playlist', '--js-runtimes', `node:${process.execPath}`,
     '--ignore-no-formats-error', '--skip-download', '--socket-timeout', '15'];
   const options = { maxBuffer: 64 * 1024 * 1024, killSignal: 'SIGKILL' };
 
-  return async function readVideo(url) {
+  async function watch(dir, language, needsAudio) {
+    try {
+      await run(command, [
+        ...common.filter((o) => o !== '--skip-download' && o !== '--ignore-no-formats-error'),
+        '--load-info-json', 'info.json', '--format', 'b[height<=960]/b/ba/bv*', '--max-filesize', '150M', '--output', 'video.%(ext)s',
+      ], { ...options, cwd: dir, timeout: 45_000 });
+      const file = (await readdir(dir)).find((name) => /^video\.(?!.*part$)/.test(name));
+      if (!file) return { frames: [], transcript: '' };
+      const args = [MEDIA_SCRIPT, file, needsAudio && whisperDir ? whisperDir : '-', ...(language ? [language] : [])];
+      // Si se agota el tiempo al transcribir, los fotogramas ya guardados se aprovechan.
+      const { stdout, stderr } = await oneAtATime(() => run(python, args, { ...options, cwd: dir, timeout: 100_000 }))
+        .catch((err) => ({ stdout: err.stdout ?? '', stderr: err.stderr || reason(err) }));
+      if (stderr.trim()) console.warn('Lectura parcial del vídeo:', stderr.trim().split('\n').at(-1));
+      const { transcript = '' } = Object.assign({}, ...stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
+      const names = (await readdir(dir)).filter((name) => /^fotograma-\d+\.jpg$/.test(name)).sort();
+      const frames = await Promise.all(names.map(async (name) => ({ mediaType: 'image/jpeg', data: (await readFile(join(dir, name))).toString('base64') })));
+      return { frames: frames.filter((f) => f.data), transcript };
+    } catch (err) {
+      console.warn('No se pudo ver el vídeo:', reason(err));
+      return { frames: [], transcript: '' };
+    }
+  }
+
+  return async function readVideo(url, progress = () => {}) {
     const dir = await mkdtemp(join(tmpdir(), 'video-'));
     try {
       const { stdout } = await run(command, [
@@ -73,11 +109,14 @@ export function createVideoReader(command = 'yt-dlp') {
       const info = JSON.parse(stdout);
       if (!info || typeof info !== 'object') return null;
 
+      const image = /^https?:\/\//.test(info.thumbnail ?? '') ? info.thumbnail : null;
+      progress({ ...(info.title && { title: info.title.slice(0, 200) }), image });
+
       let subtitles = '';
+      await writeFile(join(dir, 'info.json'), stdout);
       const language = chooseSubtitles(info);
       if (language) {
         try {
-          await writeFile(join(dir, 'info.json'), stdout);
           await run(command, [
             ...common, '--load-info-json', 'info.json', '--write-subs', '--write-auto-subs',
             '--sub-langs', language.replace(/[^\w-]/g, '\\$&'), '--sub-format', 'vtt', '--output', 'subs',
@@ -88,12 +127,19 @@ export function createVideoReader(command = 'yt-dlp') {
           console.warn('No se pudieron leer los subtítulos:', reason(err));
         }
       }
+      const short = !(info.duration > MAX_WATCH_SECONDS) && !info.is_live;
+      const spoken = base(info.language);
+      const { frames, transcript } = python && short
+        ? await watch(dir, /^[a-z]{2}$/.test(spoken) ? spoken : null, !subtitles)
+        : { frames: [], transcript: '' };
       return {
         title: info.title ?? '',
         description: info.description ?? '',
         comments: authorComments(info),
         subtitles,
-        image: /^https?:\/\//.test(info.thumbnail ?? '') ? info.thumbnail : null,
+        transcript,
+        frames,
+        image,
       };
     } catch (err) {
       console.warn('No se pudo leer el vídeo:', reason(err));

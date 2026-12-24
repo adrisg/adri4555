@@ -1,8 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { detectUtensils, fold } from './utensils.js';
 
-const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+// Texto por el que se busca una receta.
+const searchText = (recipe) => fold([recipe.title, ...recipe.ingredients, ...(recipe.utensils ?? [])].join('\n'));
 
 export function openDb(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -39,6 +41,19 @@ export function openDb(path) {
       search TEXT NOT NULL,
       UNIQUE (cookbook_id, source_url)
     );
+    CREATE TABLE IF NOT EXISTS jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+      cookbook_id INTEGER NOT NULL REFERENCES cookbooks ON DELETE CASCADE,
+      recipe_id INTEGER REFERENCES recipes ON DELETE CASCADE,
+      link TEXT,
+      payload TEXT NOT NULL,
+      title TEXT NOT NULL,
+      image TEXT,
+      status TEXT NOT NULL DEFAULT 'queued',
+      error TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
   `);
 
   const get = (sql, ...args) => db.prepare(sql).get(...args);
@@ -56,6 +71,13 @@ export function openDb(path) {
     }
   }
 
+  // Las recetas anteriores a los utensilios los reciben según lo que dicen sus pasos.
+  for (const row of all("SELECT id, data FROM recipes WHERE json_type(data, '$.utensils') IS NULL")) {
+    const recipe = JSON.parse(row.data);
+    recipe.utensils = detectUtensils(recipe);
+    run('UPDATE recipes SET data = ?, search = ? WHERE id = ?', JSON.stringify(recipe), searchText(recipe), row.id);
+  }
+
   const RECIPES = `SELECT r.*, u.username AS added_by_name, c.name AS cookbook_name, c.owner_id
     FROM recipes r JOIN cookbooks c ON c.id = r.cookbook_id LEFT JOIN users u ON u.id = r.added_by`;
   const toRecipe = (row) =>
@@ -69,6 +91,8 @@ export function openDb(path) {
       addedById: row.added_by,
       cookbookOwnerId: row.owner_id,
     };
+  const JOB = 'id, user_id AS userId, cookbook_id AS cookbookId, recipe_id AS recipeId, link, title, image, status, error, attempts';
+  const JOB_FIELDS = ['title', 'image', 'status', 'error', 'attempts'];
   const COOKBOOKS = `SELECT c.id, c.name, c.owner_id AS ownerId, c.personal, o.username AS owner,
       (SELECT count(*) FROM members WHERE cookbook_id = c.id) AS memberCount,
       (SELECT count(*) FROM recipes WHERE cookbook_id = c.id) AS recipeCount
@@ -114,20 +138,20 @@ export function openDb(path) {
       const where = words.map(() => ' AND instr(r.search, ?) > 0').join('');
       return all(`${RECIPES} WHERE r.cookbook_id = ?${where} ORDER BY r.id DESC`, cookbookId, ...words).map(toRecipe);
     },
+    allRecipes: (userId) =>
+      all(`${RECIPES} JOIN members m ON m.cookbook_id = r.cookbook_id AND m.user_id = ? ORDER BY r.id DESC`, userId).map(toRecipe),
     recipe: (id, userId) =>
       toRecipe(get(`${RECIPES} JOIN members m ON m.cookbook_id = r.cookbook_id AND m.user_id = ? WHERE r.id = ?`, userId, id)),
     findByUrl: (cookbookId, url) => toRecipe(get(`${RECIPES} WHERE r.cookbook_id = ? AND r.source_url = ?`, cookbookId, url)),
     addRecipe(recipe, { cookbookId, userId, sourceUrl = null }) {
-      const search = fold([recipe.title, ...recipe.ingredients].join('\n'));
       const id = run(
         'INSERT INTO recipes (cookbook_id, added_by, source_url, data, search) VALUES (?, ?, ?, ?, ?)',
-        cookbookId, userId, sourceUrl, JSON.stringify(recipe), search,
+        cookbookId, userId, sourceUrl, JSON.stringify(recipe), searchText(recipe),
       ).lastInsertRowid;
       return toRecipe(get(`${RECIPES} WHERE r.id = ?`, id));
     },
     updateRecipe(id, recipe) {
-      const search = fold([recipe.title, ...recipe.ingredients].join('\n'));
-      run('UPDATE recipes SET data = ?, search = ? WHERE id = ?', JSON.stringify(recipe), search, id);
+      run('UPDATE recipes SET data = ?, search = ? WHERE id = ?', JSON.stringify(recipe), searchText(recipe), id);
     },
     copyRecipe(id, cookbookId, userId) {
       const { lastInsertRowid } = run(
@@ -138,6 +162,32 @@ export function openDb(path) {
       return toRecipe(get(`${RECIPES} WHERE r.id = ?`, lastInsertRowid));
     },
     removeRecipe: (id) => run('DELETE FROM recipes WHERE id = ?', id),
+
+    // Cola de lectura
+    addJob: ({ userId, cookbookId, recipeId = null, link = null, payload = {}, title, image = null }) =>
+      Number(run(
+        'INSERT INTO jobs (user_id, cookbook_id, recipe_id, link, payload, title, image) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        userId, cookbookId, recipeId, link, JSON.stringify(payload), title, image,
+      ).lastInsertRowid),
+    job: (id) => get(`SELECT ${JOB} FROM jobs WHERE id = ?`, id),
+    jobPayload: (id) => JSON.parse(get('SELECT payload FROM jobs WHERE id = ?', id).payload),
+    jobs: (userId) => all(`SELECT ${JOB} FROM jobs WHERE user_id = ? ORDER BY id DESC`, userId),
+    nextJob() {
+      const job = get(`SELECT ${JOB} FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1`);
+      return job && { ...job, payload: api.jobPayload(job.id) };
+    },
+    updateJob(id, changes) {
+      for (const [field, value] of Object.entries(changes)) {
+        if (!JOB_FIELDS.includes(field)) throw new Error(`Campo desconocido: ${field}`);
+        run(`UPDATE jobs SET ${field} = ? WHERE id = ?`, value, id);
+      }
+    },
+    removeJob: (id) => run('DELETE FROM jobs WHERE id = ?', id),
+    pauseJobs: () => run("UPDATE jobs SET status = 'queued', attempts = max(attempts - 1, 0) WHERE status = 'reading'"),
+    recoverJobs(maxAttempts) {
+      run("UPDATE jobs SET status = 'failed', error = 'El servidor se paró al leerla. Puede que le falte memoria.' WHERE status = 'reading' AND attempts >= ?", maxAttempts);
+      run("UPDATE jobs SET status = 'queued' WHERE status = 'reading'");
+    },
     close: () => db.close(),
   };
   return api;

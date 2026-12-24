@@ -39,12 +39,12 @@ else console.log(${JSON.stringify(JSON.stringify(info))});
 `);
   chmodSync(fake, 0o755);
   try {
-    const read = createVideoReader(fake);
+    const read = createVideoReader({ command: fake });
     assert.deepEqual(await read('https://youtu.be/a'), {
-      title: 'Tortilla', description: '2 huevos', comments: ['Añadid sal', 'Fuego medio'], subtitles: 'bate los huevos', image: 'https://i.example/t.jpg',
+      title: 'Tortilla', description: '2 huevos', comments: ['Añadid sal', 'Fuego medio'], subtitles: 'bate los huevos', transcript: '', frames: [], image: 'https://i.example/t.jpg',
     });
     assert.equal(await read('https://youtu.be/privado'), null);
-    assert.equal(await createVideoReader(join(dir, 'no-existe'))('https://youtu.be/a'), null);
+    assert.equal(await createVideoReader({ command: join(dir, 'no-existe') })('https://youtu.be/a'), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

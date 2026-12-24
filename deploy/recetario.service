@@ -9,6 +9,7 @@ StateDirectory=recetario
 StateDirectoryMode=0700
 EnvironmentFile=/etc/recetario.env
 Environment=YTDLP_PATH=/opt/recetario-ytdlp/bin/yt-dlp
+Environment=MEDIA_PYTHON=/opt/recetario-ytdlp/bin/python WHISPER_DIR=/opt/recetario-whisper
 WorkingDirectory=/opt/recetario
 ExecStart=/opt/recetario-node/bin/node src/index.js
 Restart=on-failure

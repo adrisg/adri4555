@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createAuth, normalizeUsername } from './auth.js';
 import { UserError } from './errors.js';
+import { sharedLink } from './import.js';
+import { UTENSILS } from './utensils.js';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const FILES = new Set(readdirSync(PUBLIC));
@@ -23,6 +25,22 @@ const Credentials = z.object({ username: z.string().max(100), password: z.string
 const Signup = Credentials.extend({ code: z.string().max(200) });
 const NewCookbook = z.object({ name: z.string().trim().min(1).max(60) });
 const NewMember = z.object({ username: z.string().max(100) });
+const Minutes = z.number().int().min(1).max(100_000).nullable();
+const Text = (max) => z.string().trim().max(max);
+const Optional = (max) => Text(max).nullable().transform((text) => text || null);
+const Lines = (max) => z.array(Text(2000)).max(max).transform((lines) => lines.filter(Boolean));
+const EditedRecipe = z.object({
+  title: Text(200).min(1),
+  summary: Optional(2000),
+  servings: Optional(200),
+  prepMinutes: Minutes,
+  cookMinutes: Minutes,
+  totalMinutes: Minutes,
+  ingredients: Lines(200),
+  steps: Lines(200),
+  utensils: z.array(z.enum(UTENSILS)).max(UTENSILS.length),
+  notes: Optional(10_000),
+});
 const Copy = z.object({ cookbookId: z.int() });
 const ImportBody = z.object({
   cookbookId: z.int().optional(),
@@ -35,7 +53,7 @@ const ImportBody = z.object({
     .optional(),
 });
 
-export function createApp({ db, inviteCode, importer }) {
+export function createApp({ db, inviteCode, queue }) {
   const auth = createAuth({ db, inviteCode });
 
   const cookieToken = (req) => /(?:^|;\s*)sesion=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
@@ -61,8 +79,23 @@ export function createApp({ db, inviteCode, importer }) {
     return recipe;
   }
 
+  function requireJob(id, user) {
+    const job = db.job(Number(id));
+    if (job?.userId !== user.id) throw new UserError(404, 'Ya no está en la cola.');
+    return job;
+  }
+  const publicJob = ({ id, cookbookId, recipeId, title, image, status, error }) => ({ id, cookbookId, recipeId, title, image, status, error });
+
+  // En un recetario compartido, cada receta la cambia quien la añadió o quien creó el recetario.
+  const canEdit = (recipe, user) => [recipe.addedById, recipe.cookbookOwnerId].includes(user.id);
+  function requireEditable(id, user) {
+    const recipe = requireRecipe(id, user);
+    if (!canEdit(recipe, user)) throw new UserError(403, 'Solo puede cambiarla quien la añadió o quien creó el recetario.');
+    return recipe;
+  }
+
   const routes = [
-    ['GET', '/me', ({ user }) => ({ user, cookbooks: db.cookbooks(user.id) })],
+    ['GET', '/me', ({ user }) => ({ user, cookbooks: db.cookbooks(user.id), utensils: UTENSILS })],
     ['POST', '/logout', ({ req, res }) => {
       auth.logout(cookieToken(req));
       setCookie(req, res, '', 0);
@@ -98,11 +131,39 @@ export function createApp({ db, inviteCode, importer }) {
     ['POST', '/import', async ({ req, user }) => {
       const { cookbookId, ...shared } = await readBody(req, ImportBody, 'No se ha entendido lo compartido.');
       const cookbook = cookbookId === undefined ? db.personalCookbook(user.id) : requireCookbook(cookbookId, user);
-      return importer.importRecipe(shared, { cookbookId: cookbook.id, userId: user.id });
+      const link = shared.images?.length ? null : sharedLink(shared);
+      const text = [shared.title, shared.text, shared.url].map((t) => t?.trim()).filter(Boolean);
+      if (!text.length && !shared.images?.length) throw new UserError(400, 'No ha llegado nada que leer.');
+      const recipe = link && db.findByUrl(cookbook.id, link);
+      if (recipe) return { recipe };
+      const waiting = link && db.jobs(user.id).find((j) => j.link === link && j.cookbookId === cookbook.id);
+      if (waiting) {
+        if (waiting.status === 'failed') queue.retry(waiting.id);
+        return { job: publicJob(db.job(waiting.id)) };
+      }
+      const title = link ? new URL(link).hostname.replace(/^www\./, '') : (text[0]?.split('\n')[0].slice(0, 80) ?? 'Foto');
+      const id = queue.add({ userId: user.id, cookbookId: cookbook.id, link, payload: shared, title });
+      if (shared.images?.length) db.updateJob(id, { image: `/api/jobs/${id}/image` });
+      return { job: publicJob(db.job(id)) };
     }],
+    ['GET', '/jobs', ({ user }) => db.jobs(user.id).map(publicJob)],
+    ['GET', '/jobs/:id/image', ({ res, user, ids: [id] }) => {
+      const image = db.jobPayload(requireJob(id, user).id).images?.[0];
+      if (!image) throw new UserError(404, 'No encontrado.');
+      res.writeHead(200, { 'content-type': image.mediaType, 'cache-control': 'private, max-age=3600' });
+      res.end(Buffer.from(image.data, 'base64'));
+    }],
+    ['POST', '/jobs/:id/retry', ({ user, ids: [id] }) => {
+      const job = requireJob(id, user);
+      if (job.status === 'failed') queue.retry(job.id);
+    }],
+    ['DELETE', '/jobs/:id', ({ user, ids: [id] }) => {
+      db.removeJob(requireJob(id, user).id);
+    }],
+    ['GET', '/recipes', ({ user }) => db.allRecipes(user.id)],
     ['GET', '/recipes/:id', ({ user, ids: [id] }) => {
       const recipe = requireRecipe(id, user);
-      return { ...recipe, canDelete: [recipe.addedById, recipe.cookbookOwnerId].includes(user.id) };
+      return { ...recipe, canEdit: canEdit(recipe, user) };
     }],
     ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
       const { cookbookId } = await readBody(req, Copy);
@@ -113,21 +174,19 @@ export function createApp({ db, inviteCode, importer }) {
       }
       return db.copyRecipe(recipe.id, cookbook.id, user.id);
     }],
+    ['PUT', '/recipes/:id', async ({ req, user, ids: [id] }) => {
+      const edited = await readBody(req, EditedRecipe, 'Revisa la receta: hace falta un nombre, y hay algún dato no válido o demasiado largo.');
+      const { language, image = null, sources } = requireEditable(id, user);
+      db.updateRecipe(Number(id), { ...edited, language, image, sources, edited: true });
+    }],
     ['POST', '/recipes/:id/reread', async ({ user, ids: [id] }) => {
-      const recipe = requireRecipe(id, user);
-      if (![recipe.addedById, recipe.cookbookOwnerId].includes(user.id)) {
-        throw new UserError(403, 'Solo puede cambiarla quien la añadió o quien creó el recetario.');
-      }
+      const recipe = requireEditable(id, user);
       if (!recipe.sourceUrl) throw new UserError(400, 'Esta receta no viene de un enlace. Compártela otra vez.');
-      const fresh = await importer.readLink(recipe.sourceUrl);
-      db.updateRecipe(recipe.id, { ...fresh, image: fresh.image ?? recipe.image });
+      if (db.jobs(user.id).some((j) => j.recipeId === recipe.id && j.status !== 'failed')) return;
+      queue.add({ userId: user.id, cookbookId: recipe.cookbookId, recipeId: recipe.id, title: recipe.title, image: recipe.image });
     }],
     ['DELETE', '/recipes/:id', ({ user, ids: [id] }) => {
-      const recipe = requireRecipe(id, user);
-      if (![recipe.addedById, recipe.cookbookOwnerId].includes(user.id)) {
-        throw new UserError(403, 'Solo puede borrarla quien la añadió o quien creó el recetario.');
-      }
-      db.removeRecipe(recipe.id);
+      db.removeRecipe(requireEditable(id, user).id);
     }],
   ].map(([method, path, run]) => ({
     method,
@@ -160,7 +219,9 @@ export function createApp({ db, inviteCode, importer }) {
     if (!user) throw new UserError(401, 'Entra con tu cuenta.');
     for (const { method, pattern, run } of routes) {
       const ids = method === req.method && pattern.exec(pathname)?.slice(1);
-      if (ids) return json(res, 200, (await run({ req, res, user, ids, query: searchParams })) ?? { ok: true });
+      if (!ids) continue;
+      const result = (await run({ req, res, user, ids, query: searchParams })) ?? { ok: true };
+      return res.writableEnded ? undefined : json(res, 200, result);
     }
     throw new UserError(404, 'No encontrado.');
   }
@@ -186,7 +247,7 @@ function json(res, status, body) {
 async function readBody(req, schema, message = 'Formato no válido.') {
   // Exigir JSON impide que un formulario de otra web haga peticiones.
   if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new UserError(415, 'Formato no válido.');
-  const max = schema === ImportBody ? MAX_BODY : 10_000;
+  const max = schema === ImportBody ? MAX_BODY : schema === EditedRecipe ? 1_000_000 : 10_000;
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {

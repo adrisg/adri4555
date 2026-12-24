@@ -5,8 +5,11 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 ## Cómo funciona
 
 - **Webs:** la IA (Claude Haiku 5.5) ordena la receta y resume los pasos. Si la IA falla y la web publica los datos de la receta, se guardan tal cual.
-- **Vídeos de YouTube, TikTok, Instagram y Facebook:** se leen la descripción, los subtítulos y los comentarios del autor, según lo que permita cada web. Instagram y Facebook a menudo exigen iniciar sesión: en ese caso, comparte capturas. Lo que solo se ve o se oye en un vídeo sin subtítulos no se puede leer.
+- **Vídeos de YouTube, TikTok, Instagram y Facebook:** se leen la descripción, los subtítulos y los comentarios del autor, según lo que permita cada web. Instagram y Facebook a menudo exigen iniciar sesión: en ese caso, comparte capturas. En los de hasta 5 minutos, además, se miran los fotogramas y, si no hay subtítulos, se transcribe el audio en tu propio servidor. Cada receta indica de dónde se ha leído.
 - **Textos y fotos:** los lee la IA.
+- **Cola de lectura:** lo compartido aparece al momento con su miniatura y se lee en segundo plano, de una en una.
+- **Utensilios:** pestaña para encontrar recetas por horno, airfryer, sartén y otros.
+- **Editar:** cada receta la puede corregir quien la añadió o quien creó el recetario.
 - **Volver a leer:** en cada receta que viene de un enlace, repite la lectura.
 - **Voz:** usa la del propio móvil. «Siguiente» lee el paso siguiente.
 
@@ -37,7 +40,7 @@ Abre http://localhost:3000. La clave se crea en https://platform.claude.com. Tie
 
 **En Proxmox, todo automático:** `deploy/proxmox.sh`, ejecutado como root en la consola del nodo, crea la máquina virtual, instala Docker y arranca la app. Después solo queda el paso 3. Para hacerlo a mano:
 
-**1. Máquina.** Necesitas Docker con Compose. En Proxmox, lo recomendable es una máquina virtual (Debian 12 o 13, 1 GB de memoria, 10 GB de disco, IP fija) mejor que un contenedor LXC.
+**1. Máquina.** Necesitas Docker con Compose. En Proxmox, lo recomendable es una máquina virtual (Debian 12 o 13, 3 GB de memoria, 12 GB de disco, IP fija y procesador de tipo `host`) mejor que un contenedor LXC.
 
 **2. Aplicación.** Copia el proyecto a la máquina y, dentro de su carpeta, ejecuta:
 

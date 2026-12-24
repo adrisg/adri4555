@@ -1,4 +1,5 @@
 import { UserError } from './errors.js';
+import { detectUtensils } from './utensils.js';
 import { parsePage } from './parse-page.js';
 import { isVideoUrl } from './video.js';
 
@@ -22,20 +23,32 @@ export function findUrl(text) {
   }
 }
 
+// Muchas apps de Android envían el enlace dentro del texto, no en el campo url.
+export const sharedLink = ({ text, url }) => findUrl(url) ?? findUrl(text);
+
 // target indica dónde guardar: { cookbookId, userId }.
 export function createImporter({ db, extract, fetchPage, readVideo = async () => null }) {
-  async function readLink(link, sharedText = '') {
+  // progress recibe el título y la foto en cuanto se conocen, para enseñarlos mientras se lee.
+  async function readLink(link, sharedText = '', progress = () => {}) {
     if (isVideoUrl(link)) {
-      const video = await readVideo(link);
-      if (video && (video.description || video.subtitles || video.comments.length)) {
+      const video = await readVideo(link, progress);
+      if (video && (video.description || video.subtitles || video.transcript || video.comments.length || video.frames.length)) {
         const text = sections({
           mensaje_compartido: sharedText,
           titulo_del_video: video.title,
           descripcion_del_video: video.description,
           comentarios_del_autor: video.comments.join('\n---\n'),
           subtitulos: video.subtitles,
+          transcripcion_del_audio: video.transcript,
         });
-        return { ...(await extract({ text: limit(text) })), image: video.image };
+        const sources = [
+          video.description && 'descripción',
+          video.subtitles && 'subtítulos',
+          video.transcript && 'audio',
+          video.frames.length && 'imágenes',
+          video.comments.length && 'comentarios del autor',
+        ].filter(Boolean);
+        return { ...(await extract({ text: limit(text), images: video.frames })), image: video.image, sources };
       }
     }
 
@@ -47,9 +60,16 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
       if (!(err instanceof UserError) || sharedText.length < MIN_TEXT) throw err;
       return { ...(await extract({ text: limit(sections({ mensaje_compartido: sharedText })) })), image: null };
     }
+    const title = page.recipe?.title ?? page.title;
+    progress({ ...(title && { title: title.slice(0, 200) }), image: page.recipe?.image ?? page.image });
     if (!page.recipe) {
       const text = sections({ mensaje_compartido: sharedText, pagina: page.text });
-      return { ...(await extract({ text: limit(text) })), image: page.image };
+      return {
+        ...(await extract({ text: limit(text) })),
+        image: page.image,
+        // Que se note cuando de un vídeo solo se ha podido leer el texto.
+        ...(isVideoUrl(link) && { sources: ['texto de la página'] }),
+      };
     }
 
     // La web ya trae la receta: la IA la redacta mejor y, si no está disponible, se guarda tal cual.
@@ -61,30 +81,25 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
     } catch (err) {
       if (!(err instanceof UserError)) throw err;
       console.warn('Receta guardada sin IA:', err.message);
-      return page.recipe;
+      return { ...page.recipe, utensils: detectUtensils(page.recipe) };
     }
   }
 
-  async function importRecipe({ title = '', text = '', url = '', images = [] }, target) {
-    if (images.length) {
-      return { recipe: db.addRecipe(await extract({ images, text: join(title, text) }), target), existing: false };
-    }
+  async function importRecipe({ title = '', text = '', url = '', images = [] }, target, progress, isWanted = () => true) {
+    // Si se descarta mientras se lee, el resultado ya no se guarda.
+    const save = (recipe, sourceUrl) => (isWanted() ? db.addRecipe(recipe, { ...target, sourceUrl }) : null);
+    if (images.length) return save(await extract({ images, text: join(title, text) }));
 
-    // Muchas apps de Android envían el enlace dentro del texto, no en el campo url.
-    const link = findUrl(url) ?? findUrl(text);
+    const link = sharedLink({ text, url });
     const sharedText = join(title, text.replace(/https?:\/\/\S+/gi, ''));
     if (!link) {
       if (!sharedText) throw new UserError(400, 'No ha llegado nada que leer.');
-      return { recipe: db.addRecipe(await extract({ text: limit(sharedText) }), target), existing: false };
+      return save(await extract({ text: limit(sharedText) }));
     }
-
-    const known = db.findByUrl(target.cookbookId, link);
-    if (known) return { recipe: known, existing: true };
-    const recipe = await readLink(link, sharedText);
-    // Otra petición del mismo enlace puede haber terminado mientras tanto.
-    const raced = db.findByUrl(target.cookbookId, link);
-    if (raced) return { recipe: raced, existing: true };
-    return { recipe: db.addRecipe(recipe, { ...target, sourceUrl: link }), existing: false };
+    const known = () => db.findByUrl(target.cookbookId, link);
+    if (known()) return known();
+    const recipe = await readLink(link, sharedText, progress);
+    return known() ?? save(recipe, link);
   }
 
   return { importRecipe, readLink };

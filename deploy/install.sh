@@ -37,11 +37,13 @@ fi
 
 echo "3/4 Aplicación"
 [ -x /opt/recetario-ytdlp/bin/pip ] || python3 -m venv /opt/recetario-ytdlp
-/opt/recetario-ytdlp/bin/pip install -q --disable-pip-version-check --upgrade "yt-dlp[default]"
+/opt/recetario-ytdlp/bin/pip install -q --disable-pip-version-check --upgrade "yt-dlp[default]" -r "$SRC/media/requirements.txt"
+[ -e /opt/recetario-whisper/model.bin ] || /opt/recetario-ytdlp/bin/python -c "from faster_whisper import download_model; download_model('small', output_dir='/opt/recetario-whisper')"
+chmod -R a+rX /opt/recetario-ytdlp /opt/recetario-whisper
 # Se prepara aparte: si falla la descarga, la versión en marcha no se toca.
 rm -rf "$APP.new"
 mkdir -p "$APP.new"
-cp -r "$SRC/src" "$SRC/public" "$SRC/licenses" "$SRC/package.json" "$SRC/package-lock.json" "$APP.new/"
+cp -r "$SRC/src" "$SRC/public" "$SRC/media" "$SRC/licenses" "$SRC/package.json" "$SRC/package-lock.json" "$APP.new/"
 (cd "$APP.new" && PATH="$NODE/bin:$PATH" npm ci --omit=dev --no-audit --no-fund --silent)
 chmod -R a+rX "$APP.new"
 rm -rf "$APP"

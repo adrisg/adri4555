@@ -37,6 +37,9 @@ if ! docker compose up -d --build --wait --wait-timeout 90; then
   exit 1
 fi
 
+# Retira la versión anterior de esta app, que ya no se usa.
+docker image prune -f --filter label=com.docker.compose.project=recetario >/dev/null || true
+
 value() { sed -n "s/^$1=//p" .env | tail -1; }
 port=$(value PORT)
 echo
