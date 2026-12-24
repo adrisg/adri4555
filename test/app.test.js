@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { after, before, test } from 'node:test';
-import { createAuth } from '../src/auth.js';
+import { createAuth, hashPassword } from '../src/auth.js';
 import { createAi } from '../src/ai.js';
 import { openDb } from '../src/db.js';
 import { UserError } from '../src/errors.js';
@@ -196,11 +196,12 @@ test('petición a Claude: formato, resultado y errores', async () => {
 });
 
 let server;
+let db;
 let base;
 let queue;
 let gate = Promise.resolve();
 before(() => {
-  const db = openDb(':memory:');
+  db = openDb(':memory:');
   const page = async (url) => ({ url, html: '<p>Receta</p>' });
   const importer = createImporter({ db, extract: async ({ text }) => {
       await gate;
@@ -210,7 +211,7 @@ before(() => {
     fetchPage: page,
   });
   queue = createQueue({ db, importer });
-  server = createApp({ db, inviteCode: 'codigo', adminCode: 'jefe', queue }).listen(0);
+  server = createApp({ db, queue }).listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
 });
 after(() => server.close());
@@ -223,19 +224,32 @@ async function call(cookie, method, path, body) {
   });
   return { status: res.status, body: await res.json(), cookie: res.headers.get('set-cookie')?.split(';')[0] };
 }
+// Un administrador directo en la base, como el que crea el instalador.
+async function newAdmin(username) {
+  db.createUser(username, await hashPassword('contraseña'), true);
+  return (await call('', 'POST', '/login', { username, password: 'contraseña' })).cookie;
+}
+let inviter;
+async function invite() {
+  inviter ??= newAdmin('anfitrion');
+  return (await call(await inviter, 'POST', '/invitations')).body.code;
+}
 async function newAccount(username) {
-  const { status, cookie } = await call('', 'POST', '/signup', { username, password: 'contraseña', code: 'codigo' });
+  const { status, cookie } = await call('', 'POST', '/signup', { username, password: 'contraseña', code: await invite() });
   assert.equal(status, 200);
   return (...args) => call(cookie, ...args);
 }
 
 test('cuentas: alta, entrada y cierre de sesión', async () => {
-  const signup = (extra) => call('', 'POST', '/signup', { username: 'Eva', password: 'contraseña', code: 'codigo', ...extra });
+  const code = await invite();
+  const signup = (extra) => call('', 'POST', '/signup', { username: 'Eva', password: 'contraseña', code, ...extra });
   assert.equal((await signup({ code: 'otro' })).status, 403);
   assert.equal((await signup({ password: 'corta' })).status, 400);
   assert.equal((await signup({ username: 'a b' })).status, 400);
-  assert.equal((await signup()).status, 200);
-  assert.equal((await signup({ username: '@EVA' })).status, 409);
+  // Los intentos fallidos no gastan la invitación; crear la cuenta, sí. Vale también en mayúsculas y sin guiones.
+  assert.equal((await signup({ code: ` ${code.toUpperCase().replaceAll('-', '')} ` })).status, 200);
+  assert.equal((await signup({ username: 'otra' })).status, 403);
+  assert.equal((await signup({ username: '@EVA', code: await invite() })).status, 409);
 
   assert.equal((await call('', 'GET', '/me')).status, 401);
   assert.equal((await call('sesion=falsa', 'GET', '/me')).status, 401);
@@ -260,11 +274,21 @@ async function add(user, payload) {
 }
 
 test('administradores y contraseñas', async () => {
-  const signup = (username, code) => call('', 'POST', '/signup', { username, password: 'contraseña', code });
-  const { cookie: boss } = await signup('jefa', 'jefe');
-  const { cookie: plain } = await signup('normal', 'codigo');
+  const boss = await newAdmin('jefa');
+  const { cookie: plain } = await call('', 'POST', '/signup', { username: 'normal', password: 'contraseña', code: await invite() });
+  const plainUser = (await call(plain, 'GET', '/me')).body.user;
   assert.equal((await call(boss, 'GET', '/me')).body.user.isAdmin, true);
-  assert.equal((await call(plain, 'GET', '/me')).body.user.isAdmin, false);
+  assert.equal(plainUser.isAdmin, false);
+
+  for (const [method, path] of [['GET', '/invitations'], ['POST', '/invitations'], ['DELETE', '/invitations/1'], ['POST', `/users/${plainUser.id}/admin`]]) {
+    assert.equal((await call(plain, method, path)).status, 403, `${method} ${path}`);
+  }
+  const { code } = (await call(boss, 'POST', '/invitations')).body;
+  const pending = (await call(boss, 'GET', '/invitations')).body;
+  assert.equal(pending[0].createdBy, 'jefa');
+  assert.ok(!JSON.stringify(pending).includes(code));
+  await call(boss, 'DELETE', `/invitations/${pending[0].id}`);
+  assert.equal((await call('', 'POST', '/signup', { username: 'tarde', password: 'contraseña', code })).status, 403, 'anulada');
 
   const nuevo = { username: 'Nuevo', password: 'provisional' };
   assert.equal((await call('', 'POST', '/users', nuevo)).status, 401);
@@ -278,9 +302,16 @@ test('administradores y contraseñas', async () => {
   assert.deepEqual(Object.keys(listed), ['id', 'username', 'isAdmin']);
   assert.equal(listed.isAdmin, false);
 
-  assert.equal((await call(plain, 'POST', '/me/admin', { code: 'codigo' })).status, 403);
-  assert.equal((await call(plain, 'POST', '/me/admin', { code: 'jefe' })).status, 200);
+  assert.equal((await call(boss, 'POST', `/users/${plainUser.id}/admin`)).status, 200);
   assert.equal((await call(plain, 'GET', '/users')).status, 200);
+
+  const rename = (username) => call(plain, 'POST', '/me/username', { username });
+  assert.equal((await rename('jefa')).status, 409);
+  assert.equal((await rename('a b')).status, 400);
+  assert.equal((await rename('Normal')).status, 200, 'dejarlo igual no falla');
+  assert.equal((await rename('Renombrada')).status, 200);
+  assert.equal((await call(plain, 'GET', '/me')).body.user.username, 'renombrada');
+  assert.equal((await call('', 'POST', '/login', { username: 'renombrada', password: 'contraseña' })).status, 200);
 
   const login = (password) => call('', 'POST', '/login', { username: 'nuevo', password });
   const [one, other] = [(await login('provisional')).cookie, (await login('provisional')).cookie];
@@ -292,9 +323,21 @@ test('administradores y contraseñas', async () => {
   assert.equal((await login('definitiva')).status, 200);
 });
 
-test('sin código de administrador configurado nadie puede serlo', async () => {
-  const auth = createAuth({ db: openDb(':memory:'), inviteCode: 'codigo' });
-  for (const code of ['', 'undefined']) await assert.rejects(auth.signup({ username: 'ana', password: 'contraseña', code }), { status: 403 });
+test('invitaciones: caducan, sirven una vez y solo se guarda su hash', async () => {
+  const own = openDb(':memory:');
+  const auth = createAuth({ db: own });
+  const admin = { id: own.createUser('jefa', 'x', true) };
+  const stored = [];
+  const add = own.addInvitation;
+  own.addInvitation = (hash, id, expiresAt) => { stored.push(hash); add(hash, id, expiresAt); };
+  const { code } = auth.invite(admin);
+  assert.match(code, /^[2-9a-z]{4}(-[2-9a-z]{4}){3}$/);
+  assert.match(stored[0], /^[0-9a-f]{64}$/);
+  // Dos personas a la vez con el mismo código: solo entra una.
+  const results = await Promise.allSettled(['uno', 'dos'].map((username) => auth.signup({ username, password: 'contraseña', code })));
+  assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+  add(stored[0], admin.id, Date.now() - 1);
+  await assert.rejects(auth.signup({ username: 'tres', password: 'contraseña', code }), { status: 403 });
 });
 
 test('recetarios compartidos y permisos', async () => {

@@ -20,10 +20,6 @@ if [ ! -e .env ]; then
     echo
   fi
   (umask 077; cat > .env <<EOF
-# Código que pide la app para crear una cuenta
-INVITE_CODE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
-# Código para crear cuentas de administrador, que pueden crear usuarios
-ADMIN_CODE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 # Clave de https://platform.claude.com
 ANTHROPIC_API_KEY=$key
 # Puerto de este servidor al que apuntará nginx
@@ -32,10 +28,8 @@ EOF
   )
 fi
 
-# Las instalaciones anteriores a los administradores no tienen este código.
-if ! grep -q '^ADMIN_CODE=' .env; then
-  printf '\n# Código para crear cuentas de administrador, que pueden crear usuarios\nADMIN_CODE=%s\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" >> .env
-fi
+# Los códigos fijos de versiones anteriores ya no se usan.
+sed -i -E '/^(INVITE_CODE|ADMIN_CODE)=/d; /^# Código (que pide la app|para crear cuentas de administrador)/d' .env
 
 export YTDLP_SEMANA; YTDLP_SEMANA=$(date +%G-%V)
 echo "Preparando Recetario. La primera vez tarda un poco."
@@ -51,6 +45,7 @@ value() { sed -n "s/^$1=//p" .env | tail -1; }
 port=$(value PORT)
 echo
 echo "Recetario está en marcha en http://$(hostname -I | cut -d' ' -f1):${port:-3000}"
-echo "Código de invitación: $(value INVITE_CODE)"
-echo "Código de administrador: $(value ADMIN_CODE)"
+echo
+# Solo muestra algo la primera vez, cuando crea al administrador.
+docker compose exec -T -e NODE_NO_WARNINGS=1 recetario node src/admin.js
 [ -n "$(value ANTHROPIC_API_KEY)" ] || echo "Falta la clave de IA: escríbela en $PWD/.env y repite  bash instalar.sh"

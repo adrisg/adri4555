@@ -15,13 +15,15 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 
 ## Cuentas y recetarios
 
-- Para crear una cuenta hace falta el código de invitación (`INVITE_CODE`). Dáselo solo a quien quieras dejar entrar: el gasto de IA de todas las cuentas va a tu clave.
-- Quien se registra con el código de administrador (`ADMIN_CODE`) es administrador y puede crear usuarios en **Cuenta**. Una cuenta que ya existe puede usar ese código ahí mismo.
+- La primera instalación crea el administrador `recipe` y muestra su contraseña una sola vez, en la consola. El nombre y la contraseña se cambian en la app, en **Cuenta**.
+- Los administradores invitan desde **Cuenta** con un código o un enlace. Cada invitación sirve para una cuenta y caduca a los 7 días. Invita solo a quien quieras dejar entrar: el gasto de IA de todas las cuentas va a tu clave.
+- También pueden crear usuarios directamente y nombrar a otros administradores.
+- De las contraseñas, invitaciones y sesiones solo se guarda el hash. Las recetas se guardan sin cifrar.
 - Cada cuenta tiene un recetario privado, **Mis recetas**. Ahí llega todo lo que compartes desde otras apps.
 - Puedes crear más recetarios y añadir cuentas por su nombre de usuario. Todos sus miembros ven las recetas y añaden otras.
 - Borra una receta quien la añadió o quien creó el recetario.
 - Copiar una receta crea una copia independiente.
-- No se pide correo, así que no hay forma de recuperar una contraseña olvidada.
+- No se pide correo, así que una contraseña olvidada solo se cambia desde el servidor: `sudo docker compose exec recetario node src/admin.js NOMBRE` muestra una nueva.
 
 El contenido que lee la IA (texto o fotos) se envía a la API de Anthropic. Las recetas se guardan en tu servidor.
 
@@ -31,7 +33,8 @@ Necesitas Node 22.13 o posterior.
 
 ```sh
 npm ci
-cp .env.example .env   # escribe INVITE_CODE y, si la tienes, ANTHROPIC_API_KEY
+cp .env.example .env   # escribe ANTHROPIC_API_KEY, si la tienes
+npm run admin          # crea el administrador y muestra su contraseña
 npm start
 ```
 
@@ -49,7 +52,7 @@ Abre http://localhost:3000. La clave se crea en https://platform.claude.com. Tie
 bash instalar.sh
 ```
 
-Pide la clave de IA, arranca la app y muestra la dirección interna y los códigos de invitación y de administrador. Todo queda en el archivo `.env`; si lo cambias, repite el comando.
+Pide la clave de IA, arranca la app y muestra la dirección interna y, la primera vez, la contraseña del administrador. La clave y el puerto quedan en el archivo `.env`; si lo cambias, repite el comando.
 
 **3. nginx.** Android solo instala la app si hay **HTTPS**.
 

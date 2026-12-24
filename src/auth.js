@@ -6,7 +6,7 @@ const derive = promisify(scrypt);
 const SESSION_MS = 180 * 24 * 60 * 60 * 1000;
 const sha = (value) => createHash('sha256').update(value).digest();
 
-async function hashPassword(password, salt = randomBytes(16)) {
+export async function hashPassword(password, salt = randomBytes(16)) {
   return `${salt.toString('hex')}:${(await derive(password, salt, 64)).toString('hex')}`;
 }
 
@@ -29,9 +29,17 @@ function createLimiter(max = 10, windowMs = 10 * 60_000) {
   };
 }
 
+// 80 bits al azar, sin letras que se confundan (l, o, 0, 1). Sirve de invitación y de contraseña inicial.
+export function randomCode() {
+  const letters = '23456789abcdefghijkmnpqrstuvwxyz';
+  return [...randomBytes(16)].map((byte) => letters[byte % 32]).join('').replace(/.{4}(?=.)/g, '$&-');
+}
+const hashCode = (code) => sha(code.toLowerCase().replace(/[^a-z0-9]/g, '')).toString('hex');
+const INVITATION_MS = 7 * 24 * 60 * 60 * 1000;
+
 export const normalizeUsername = (name) => name.trim().replace(/^@/, '').toLowerCase();
 
-export function createAuth({ db, inviteCode, adminCode }) {
+export function createAuth({ db }) {
   const limiter = createLimiter();
   const dummy = hashPassword(randomBytes(16).toString('hex'));
 
@@ -41,34 +49,40 @@ export function createAuth({ db, inviteCode, adminCode }) {
     return token;
   }
 
-  const matches = (code, expected) => Boolean(expected) && timingSafeEqual(sha(code.trim()), sha(expected));
-
   async function newPassword(password) {
     if (password.length < 8) throw new UserError(400, 'La contraseña debe tener al menos 8 caracteres.');
     return hashPassword(password);
   }
 
-  async function createAccount({ username, password }, isAdmin) {
+  function newUsername(username) {
     const name = normalizeUsername(username);
     if (!/^[\p{L}\p{N}._-]{3,30}$/u.test(name)) {
       throw new UserError(400, 'El nombre debe tener de 3 a 30 letras, números, puntos o guiones.');
     }
-    const hash = await newPassword(password);
     if (db.findUser(name)) throw new UserError(409, 'Ese nombre ya está en uso.');
-    return db.createUser(name, hash, isAdmin);
+    return name;
+  }
+
+  async function createAccount({ username, password }, beforeCreating = () => {}) {
+    newUsername(username);
+    const hash = await newPassword(password);
+    // Otra petición ha podido quedarse el nombre mientras se calculaba el hash.
+    const name = newUsername(username);
+    beforeCreating();
+    return db.createUser(name, hash);
   }
 
   return {
-    createAccount: (credentials) => createAccount(credentials, false),
-    // Para cuentas que ya existían: el código de administrador las asciende.
-    becomeAdmin(user, code) {
-      const key = `administrador:${user.id}`;
-      limiter.check(key);
-      if (!matches(code, adminCode)) {
-        limiter.fail(key);
-        throw new UserError(403, 'El código de administrador no es correcto.');
-      }
-      db.makeAdmin(user.id);
+    createAccount: (credentials) => createAccount(credentials),
+    // El código solo se conoce aquí: en la base de datos queda su hash.
+    invite(user) {
+      const code = randomCode();
+      const expiresAt = Date.now() + INVITATION_MS;
+      db.addInvitation(hashCode(code), user.id, expiresAt);
+      return { code, expiresAt };
+    },
+    changeUsername(user, username) {
+      if (normalizeUsername(username) !== user.username) db.setUsername(user.id, newUsername(username));
     },
     async changePassword(user, { current, next }, token) {
       const key = `contraseña:${user.id}`;
@@ -82,12 +96,14 @@ export function createAuth({ db, inviteCode, adminCode }) {
     maxAge: SESSION_MS / 1000,
     async signup({ username, password, code }) {
       limiter.check('alta');
-      const isAdmin = matches(code, adminCode);
-      if (!isAdmin && !matches(code, inviteCode)) {
+      const invitation = hashCode(code);
+      const refuse = () => {
         limiter.fail('alta');
-        throw new UserError(403, 'El código no es correcto.');
-      }
-      return startSession(await createAccount({ username, password }, isAdmin));
+        throw new UserError(403, 'La invitación no es válida, ha caducado o ya se ha usado.');
+      };
+      if (!db.hasInvitation(invitation)) refuse();
+      // Se gasta justo al crear la cuenta: si el nombre está ocupado, la invitación sigue sirviendo.
+      return startSession(await createAccount({ username, password }, () => db.useInvitation(invitation) || refuse()));
     },
     async login({ username, password }) {
       const name = normalizeUsername(username);

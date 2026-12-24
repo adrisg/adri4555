@@ -11,6 +11,7 @@ export function openDb(path) {
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL UNIQUE,
@@ -19,6 +20,12 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS invitations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code_hash TEXT NOT NULL UNIQUE,
+      created_by INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
       expires_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS cookbooks (
@@ -120,8 +127,18 @@ export function openDb(path) {
       }),
     makeAdmin: (id) => run('UPDATE users SET is_admin = 1 WHERE id = ?', id),
     users: () => all('SELECT id, username, is_admin AS isAdmin FROM users ORDER BY username').map((u) => ({ ...u, isAdmin: Boolean(u.isAdmin) })),
+    setUsername: (id, username) => run('UPDATE users SET username = ? WHERE id = ?', username, id),
+    addInvitation(codeHash, userId, expiresAt) {
+      run('DELETE FROM invitations WHERE expires_at <= ?', Date.now());
+      run('INSERT INTO invitations (code_hash, created_by, expires_at) VALUES (?, ?, ?)', codeHash, userId, expiresAt);
+    },
+    hasInvitation: (codeHash) => Boolean(get('SELECT 1 FROM invitations WHERE code_hash = ? AND expires_at > ?', codeHash, Date.now())),
+    useInvitation: (codeHash) => run('DELETE FROM invitations WHERE code_hash = ? AND expires_at > ?', codeHash, Date.now()).changes > 0,
+    invitations: () =>
+      all('SELECT i.id, i.expires_at AS expiresAt, u.username AS createdBy FROM invitations i JOIN users u ON u.id = i.created_by WHERE expires_at > ? ORDER BY i.id DESC', Date.now()),
+    removeInvitation: (id) => run('DELETE FROM invitations WHERE id = ?', id).changes > 0,
     // Cierra las demás sesiones: quien supiera la contraseña anterior se queda fuera.
-    setPassword: (id, password, keepSession) =>
+    setPassword: (id, password, keepSession = '') =>
       transaction(() => {
         run('UPDATE users SET password = ? WHERE id = ?', password, id);
         run('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?', id, keepSession);

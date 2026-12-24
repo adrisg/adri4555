@@ -244,7 +244,10 @@ function field(label, props) {
   return { input, row: el('label', {}, label, input) };
 }
 
-function showLogin(creating = false) {
+// Una invitación llega como #/invitacion/CODIGO: esa parte de la dirección no pasa por los registros del servidor.
+const invitationCode = () => /^#\/invitacion\/([\w-]+)/.exec(location.hash)?.[1] ?? '';
+
+function showLogin(creating = Boolean(invitationCode())) {
   say();
   closeDialogs();
   bar.hidden = true;
@@ -254,13 +257,14 @@ function showLogin(creating = false) {
     autocomplete: creating ? 'new-password' : 'current-password',
     minLength: creating ? 8 : 0,
   });
-  const code = field('Código de invitación o de administrador', { autocomplete: 'off' });
+  const code = field('Código de invitación', { autocomplete: 'off', autocapitalize: 'none', value: invitationCode() });
   const form = el('form', {
     onsubmit: async (event) => {
       event.preventDefault();
       const body = { username: username.input.value, password: password.input.value };
       try {
         await send('POST', creating ? '/signup' : '/login', creating ? { ...body, code: code.input.value } : body);
+        if (invitationCode()) history.replaceState(null, '', '/');
         say();
         if (await render()) await processShared();
       } catch (err) {
@@ -325,13 +329,43 @@ function openNewUser() {
   });
 }
 
-function openAdminCode() {
-  const code = field('Código de administrador', { autocapitalize: 'none', autocomplete: 'off' });
-  openForm('Ser administrador', 'Los administradores pueden crear usuarios.', [code], 'Continuar', async () => {
-    await send('POST', '/me/admin', { code: code.input.value });
+function openUsername() {
+  const username = field('Nombre de usuario', { autocapitalize: 'none', autocomplete: 'username', maxLength: 30, value: me.user.username });
+  openForm('Cambiar nombre', 'Es el nombre con el que entras y con el que te añaden a recetarios.', [username], 'Guardar', async () => {
+    await send('POST', '/me/username', { username: username.input.value });
     await render();
-    say('Ya eres administrador.');
+    say('Nombre cambiado.');
   });
+}
+
+async function openInvitation() {
+  const { code } = await send('POST', '/invitations');
+  const url = `${location.origin}/#/invitacion/${code}`;
+  const copy = (text, done) => attempt(async () => {
+    await navigator.clipboard.writeText(text);
+    done.textContent = 'Copiado';
+  });
+  const copyButton = (label, text) => {
+    const button = el('button', { className: 'quiet', textContent: label });
+    button.onclick = copy(text, button);
+    return button;
+  };
+  const sheet = openSheet('Invitación',
+    el('p', { className: 'muted', textContent: 'Sirve para crear una sola cuenta y caduca en 7 días. Envíala ahora: no se volverá a mostrar.' }),
+    el('p', { className: 'code', textContent: code }),
+    el('div', { className: 'actions' },
+      navigator.share && el('button', {
+        className: 'primary',
+        textContent: 'Enviar enlace',
+        onclick: () => navigator.share({ title: 'Recetario', text: 'Crea tu cuenta en Recetario:', url }).catch(() => {}), // Cerrar el menú de compartir no es un fallo.
+      }),
+      copyButton('Copiar enlace', url),
+      copyButton('Copiar código', code),
+    ),
+  );
+  sheet.addEventListener('close', attempt(async () => {
+    if (location.hash === '#/cuenta') await render();
+  }));
 }
 
 function openPassword() {
@@ -345,7 +379,8 @@ function openPassword() {
 
 async function accountScreen() {
   const { username, isAdmin } = me.user;
-  const users = isAdmin ? await api('/users') : [];
+  const [users, invitations] = isAdmin ? await Promise.all([api('/users'), api('/invitations')]) : [[], []];
+  const date = (ms) => new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'long' });
   return [
     el('div', { className: 'narrow' },
       el('h1', { textContent: username }),
@@ -356,12 +391,36 @@ async function accountScreen() {
         el('ul', { className: 'people' }, users.map((u) => el('li', {},
           cover(u.username),
           el('span', { textContent: u.username + (u.isAdmin ? ' (administrador)' : '') }),
+          !u.isAdmin && el('button', {
+            className: 'quiet',
+            textContent: 'Hacer admin',
+            onclick: attempt(async () => {
+              if (!(await ask(`¿Hacer administrador a ${u.username}?`, 'Podrá invitar, crear usuarios y nombrar a otros administradores.', 'Hacer administrador'))) return;
+              await send('POST', `/users/${u.id}/admin`);
+              await render();
+            }),
+          }),
         ))),
-        el('button', { className: 'quiet', onclick: openNewUser }, icon('plus'), 'Nuevo usuario'),
+        invitations.length > 0 && el('h2', { textContent: 'Invitaciones sin usar' }),
+        invitations.length > 0 && el('ul', { className: 'people' }, invitations.map((i) => el('li', {},
+          el('span', { textContent: `De ${i.createdBy}, caduca el ${date(i.expiresAt)}` }),
+          el('button', {
+            className: 'quiet',
+            textContent: 'Anular',
+            onclick: attempt(async () => {
+              await send('DELETE', `/invitations/${i.id}`);
+              await render();
+            }),
+          }),
+        ))),
+        el('div', { className: 'manage' },
+          el('button', { onclick: attempt(openInvitation) }, icon('plus'), 'Invitar'),
+          el('button', { className: 'quiet', textContent: 'Crear usuario', onclick: openNewUser }),
+        ),
       ),
       el('div', { className: 'manage' },
+        el('button', { className: 'quiet', textContent: 'Cambiar nombre', onclick: openUsername }),
         el('button', { className: 'quiet', textContent: 'Cambiar contraseña', onclick: openPassword }),
-        !isAdmin && el('button', { className: 'quiet', textContent: 'Tengo código de administrador', onclick: openAdminCode }),
         el('button', {
           className: 'quiet',
           textContent: 'Cerrar sesión',
@@ -966,6 +1025,12 @@ async function render() {
   try {
     me = await api('/me');
     currentBook = me.cookbooks[0].id;
+    // Quien ya ha entrado no necesita la invitación.
+    if (page === 'invitacion') {
+      history.replaceState(null, '', '/');
+      say('Ya tienes una cuenta. Para usar la invitación, cierra antes la sesión.');
+      return render();
+    }
     if (page === 'receta' && sub === 'editar') nodes = await editScreen(id);
     else if (page === 'receta') nodes = await recipeScreen(id);
     else if (page === 'cuenta') nodes = await accountScreen();

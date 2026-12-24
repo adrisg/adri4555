@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.js",
+    "admin": "node --env-file-if-exists=.env src/admin.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {

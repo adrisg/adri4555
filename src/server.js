@@ -23,7 +23,7 @@ const MAX_BODY = 20 * 1024 * 1024;
 
 const Credentials = z.object({ username: z.string().max(100), password: z.string().max(200) });
 const Signup = Credentials.extend({ code: z.string().max(200) });
-const AdminCode = z.object({ code: z.string().max(200) });
+const NewUsername = z.object({ username: z.string().max(100) });
 const NewPassword = z.object({ current: z.string().max(200), next: z.string().max(200) });
 const NewCookbook = z.object({ name: z.string().trim().min(1).max(60) });
 const NewMember = z.object({ username: z.string().max(100) });
@@ -55,8 +55,8 @@ const ImportBody = z.object({
     .optional(),
 });
 
-export function createApp({ db, inviteCode, adminCode, queue }) {
-  const auth = createAuth({ db, inviteCode, adminCode });
+export function createApp({ db, queue }) {
+  const auth = createAuth({ db });
 
   const cookieToken = (req) => /(?:^|;\s*)sesion=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
   function setCookie(req, res, token, maxAge) {
@@ -106,8 +106,8 @@ export function createApp({ db, inviteCode, adminCode, queue }) {
       auth.logout(cookieToken(req));
       setCookie(req, res, '', 0);
     }],
-    ['POST', '/me/admin', async ({ req, user }) => {
-      auth.becomeAdmin(user, (await readBody(req, AdminCode)).code);
+    ['POST', '/me/username', async ({ req, user }) => {
+      auth.changeUsername(user, (await readBody(req, NewUsername)).username);
     }],
     ['POST', '/me/password', async ({ req, user }) => {
       await auth.changePassword(user, await readBody(req, NewPassword), cookieToken(req));
@@ -119,6 +119,22 @@ export function createApp({ db, inviteCode, adminCode, queue }) {
     ['POST', '/users', async ({ req, user }) => {
       requireAdmin(user);
       await auth.createAccount(await readBody(req, Credentials));
+    }],
+    ['POST', '/users/:id/admin', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      if (!db.makeAdmin(Number(id)).changes) throw new UserError(404, 'No hay ninguna cuenta así.');
+    }],
+    ['GET', '/invitations', ({ user }) => {
+      requireAdmin(user);
+      return db.invitations();
+    }],
+    ['POST', '/invitations', ({ user }) => {
+      requireAdmin(user);
+      return auth.invite(user);
+    }],
+    ['DELETE', '/invitations/:id', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      if (!db.removeInvitation(Number(id))) throw new UserError(404, 'Esa invitación ya no existe.');
     }],
     ['POST', '/cookbooks', async ({ req, user }) => {
       const { name } = await readBody(req, NewCookbook, 'Escribe un nombre de hasta 60 caracteres.');
