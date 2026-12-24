@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -134,8 +135,59 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     return calendar;
   }
 
+  function copyTo(cookbookId, recipe, user) {
+    const cookbook = requireCookbook(cookbookId, user);
+    if (recipe.sourceUrl && db.findByUrl(cookbook.id, recipe.sourceUrl)) {
+      throw new UserError(409, `La receta ya está en «${cookbook.name}».`);
+    }
+    return db.copyRecipe(recipe.id, cookbook.id, user.id);
+  }
+
   function requireAdmin(user) {
     if (!user.isAdmin) throw new UserError(403, 'Solo puede hacerlo un administrador.');
+  }
+
+  const photoId = (image) => /^\/api\/photos\/([0-9a-f]{64})$/.exec(image ?? '')?.[1];
+  function sendPhoto(res, id) {
+    const data = id && db.photo(id);
+    if (!data) throw new UserError(404, 'No encontrado.');
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
+    res.end(data);
+  }
+
+  function requireShared(token) {
+    const recipe = db.sharedRecipe(token);
+    if (!recipe) throw new UserError(404, 'Este enlace ya no funciona. Pide otro a quien te lo envió.');
+    return recipe;
+  }
+  // Lo que se ve sin cuenta: la receta, sin decir de quién es ni en qué recetario está.
+  function publicRecipe(token) {
+    const { title, summary, servings, prepMinutes, cookMinutes, totalMinutes, ingredients, steps, utensils, notes, nutrition, language, sourceUrl, image } = requireShared(token);
+    return {
+      title, summary, servings, prepMinutes, cookMinutes, totalMinutes, ingredients, steps, utensils, notes, nutrition, language, sourceUrl,
+      image: photoId(image) ? `/api/shared/${token}/photo` : image,
+    };
+  }
+  // La página del enlace lleva el nombre y la foto, para que WhatsApp y otras apps los enseñen.
+  function serveShared(req, res, token) {
+    const recipe = db.sharedRecipe(token) && publicRecipe(token);
+    let html = readFileSync(`${PUBLIC}index.html`, 'utf8');
+    if (recipe) {
+      const origin = `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
+      const meta = {
+        'og:type': 'article',
+        'og:site_name': 'Recetario',
+        'og:title': recipe.title,
+        'og:description': recipe.summary ?? `${recipe.ingredients.length} ingredientes`,
+        'og:image': recipe.image ? new URL(recipe.image, origin).href : null,
+      };
+      const tags = Object.entries(meta).filter(([, value]) => value).map(([name, value]) => `  <meta property="${name}" content="${escapeHtml(value)}">\n`);
+      html = html
+        .replace('<title>Recetario</title>', () => `<title>${escapeHtml(recipe.title)}</title>`)
+        .replace('</head>', () => `${tags.join('')}</head>`);
+    }
+    res.writeHead(recipe ? 200 : 404, { 'content-type': TYPES['.html'], 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
+    res.end(html);
   }
 
   const savePhoto = (photo) => (photo ? db.addPhoto(Buffer.from(photo, 'base64')) : null);
@@ -226,10 +278,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     }],
     // El id es el hash de la foto: solo lo conoce quien ha visto una receta que la lleva.
     ['GET', '/photos/:hash', ({ res, ids: [id] }) => {
-      const data = db.photo(id);
-      if (!data) throw new UserError(404, 'No encontrado.');
-      res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
-      res.end(data);
+      sendPhoto(res, id);
     }],
     ['POST', '/cookbooks/:id/members', async ({ req, user, ids: [id] }) => {
       const { username } = await readBody(req, NewMember);
@@ -346,16 +395,22 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       const recipe = requireRecipe(id, user);
       // Vista desde un calendario, no se dice en qué recetario ajeno está.
       const hidden = !inCookbooks(recipe, user) && { cookbookId: null, cookbookName: null, cookbookOwnerId: null };
-      return { ...recipe, ...hidden, canEdit: canEdit(recipe, user) };
+      const editable = canEdit(recipe, user);
+      return { ...recipe, ...hidden, canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null };
     }],
     ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
       const { cookbookId } = await readBody(req, Copy);
-      const recipe = requireRecipe(id, user);
-      const cookbook = requireCookbook(cookbookId, user);
-      if (recipe.sourceUrl && db.findByUrl(cookbook.id, recipe.sourceUrl)) {
-        throw new UserError(409, `La receta ya está en «${cookbook.name}».`);
-      }
-      return db.copyRecipe(recipe.id, cookbook.id, user.id);
+      return copyTo(cookbookId, requireRecipe(id, user), user);
+    }],
+    ['POST', '/shared/:token/copy', async ({ req, user, ids: [token] }) => {
+      const { cookbookId } = await readBody(req, Copy);
+      return copyTo(cookbookId, requireShared(token), user);
+    }],
+    ['POST', '/recipes/:id/share', ({ user, ids: [id] }) => ({
+      token: db.share(requireEditable(id, user).id, randomBytes(16).toString('hex')),
+    })],
+    ['DELETE', '/recipes/:id/share', ({ user, ids: [id] }) => {
+      db.unshare(requireEditable(id, user).id);
     }],
     ['PUT', '/recipes/:id', async ({ req, user, ids: [id] }) => {
       const { photo, ...edited } = await readBody(req, EditedRecipe, BAD_RECIPE);
@@ -398,7 +453,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     }],
   ].map(([method, path, run]) => ({
     method,
-    pattern: new RegExp(`^/api${path.replaceAll(':id', '(\\d{1,15})').replace(':hash', '([0-9a-f]{64})')}$`),
+    pattern: new RegExp(`^/api${path.replaceAll(':id', '(\\d{1,15})').replace(':hash', '([0-9a-f]{64})').replace(':token', '([0-9a-f]{32})')}$`),
     run,
   }));
 
@@ -413,7 +468,13 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       res.writeHead(303, { location: '/?error=compartir' }).end();
       return;
     }
+    const sharedPage = req.method === 'GET' && /^\/r\/([0-9a-f]{32})$/.exec(pathname);
+    if (sharedPage) return serveShared(req, res, sharedPage[1]);
     if (!pathname.startsWith('/api/')) return serveFile(req, res, pathname);
+
+    const shared = req.method === 'GET' && /^\/api\/shared\/([0-9a-f]{32})(\/photo)?$/.exec(pathname);
+    if (shared?.[2]) return sendPhoto(res, photoId(requireShared(shared[1]).image));
+    if (shared) return json(res, 200, publicRecipe(shared[1]));
 
     if (route === 'POST /api/login' || route === 'POST /api/signup') {
       const token = route.endsWith('login')
@@ -447,6 +508,8 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
   });
 }
 
+const escapeHtml = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 function json(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(body));
@@ -455,7 +518,7 @@ function json(res, status, body) {
 async function readBody(req, schema, message = 'Formato no válido.') {
   // Exigir JSON impide que un formulario de otra web haga peticiones.
   if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new UserError(415, 'Formato no válido.');
-  const max = schema === ImportBody ? MAX_BODY : schema === EditedRecipe ? 1_000_000 : 10_000;
+  const max = schema === ImportBody ? MAX_BODY : schema === EditedRecipe ? 5_000_000 : 10_000;
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {

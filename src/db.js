@@ -73,6 +73,12 @@ export function openDb(path) {
   // Fotos puestas a mano. Su id es el hash del contenido, así que las copias de una receta comparten la misma.
   db.exec('CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, data BLOB NOT NULL)');
 
+  // Enlaces públicos: quien tenga el token puede ver la receta, sin cuenta y sin cambiarla.
+  db.exec(`CREATE TABLE IF NOT EXISTS shares (
+    recipe_id INTEGER PRIMARY KEY REFERENCES recipes ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE
+  )`);
+
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -231,6 +237,13 @@ export function openDb(path) {
       );
       return toRecipe(get(`${RECIPES} WHERE r.id = ?`, lastInsertRowid));
     },
+    shareToken: (id) => get('SELECT token FROM shares WHERE recipe_id = ?', id)?.token ?? null,
+    share(id, token) {
+      run('INSERT OR IGNORE INTO shares VALUES (?, ?)', id, token);
+      return api.shareToken(id);
+    },
+    unshare: (id) => run('DELETE FROM shares WHERE recipe_id = ?', id),
+    sharedRecipe: (token) => toRecipe(get(`${RECIPES} JOIN shares s ON s.recipe_id = r.id WHERE s.token = ?`, token)),
     addPhoto(data) {
       const id = createHash('sha256').update(data).digest('hex');
       run('INSERT OR IGNORE INTO photos VALUES (?, ?)', id, data);

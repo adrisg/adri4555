@@ -673,3 +673,55 @@ test('calorías y macros: calcular, corregir y conservar', async () => {
   assert.equal((await now()).calories, 500);
   assert.equal((await ana('GET', '/me')).body.reads.left, left - 1);
 });
+
+test('compartir una receta con un enlace', async () => {
+  const [ana, luis] = await Promise.all(['com-ana', 'com-luis'].map(newAccount));
+  const anon = (...args) => call('', ...args);
+  const bookOf = async (user) => (await user('GET', '/me')).body.cookbooks[0].id;
+  const book = await bookOf(ana);
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7]).toString('base64');
+  const recipe = { title: 'Pan "de" <b>casa</b> $&', summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: 30, ingredients: ['Harina'], steps: ['Amasa.'], utensils: ['Horno'], notes: '', photo: jpeg };
+  const { id } = (await ana('POST', `/cookbooks/${book}/recipes`, recipe)).body;
+
+  assert.equal((await luis('POST', `/recipes/${id}/share`)).status, 404);
+  const { token } = (await ana('POST', `/recipes/${id}/share`)).body;
+  assert.match(token, /^[0-9a-f]{32}$/);
+  assert.equal((await ana('POST', `/recipes/${id}/share`)).body.token, token, 'siempre el mismo enlace');
+  assert.equal((await ana('GET', `/recipes/${id}`)).body.shareToken, token);
+
+  // Sin cuenta se ve la receta y su foto, pero nada de su dueña, y no se puede hacer nada más.
+  const seen = (await anon('GET', `/shared/${token}`)).body;
+  assert.equal(seen.title, recipe.title);
+  for (const key of ['id', 'addedBy', 'addedById', 'cookbookId', 'cookbookName', 'cookbookOwnerId', 'shareToken']) assert.equal(key in seen, false, key);
+  assert.equal(seen.image, `/api/shared/${token}/photo`);
+  const photo = await fetch(base + seen.image);
+  assert.deepEqual([photo.status, Buffer.from(await photo.arrayBuffer()).toString('base64')], [200, jpeg]);
+  assert.equal((await anon('GET', `/recipes/${id}`)).status, 401);
+  assert.equal((await anon('POST', `/shared/${token}/copy`, { cookbookId: book })).status, 401);
+  assert.equal((await anon('PUT', `/shared/${token}`, recipe)).status, 401);
+  assert.equal((await anon('GET', `/shared/${'0'.repeat(32)}`)).status, 404);
+
+  // La página lleva el nombre escapado para las vistas previas.
+  const page = await fetch(`${base}/r/${token}`, { headers: { 'x-forwarded-proto': 'https' } });
+  const html = await page.text();
+  assert.equal(page.status, 200);
+  assert.ok(html.includes('content="Pan &#34;de&#34; &#60;b&#62;casa&#60;/b&#62; $&#38;"'));
+  assert.ok(html.includes(`content="https://${new URL(base).host}/api/shared/${token}/photo"`));
+  assert.equal(html.includes('<b>casa'), false);
+
+  // Con cuenta, cada uno guarda su copia donde quiera y solo cambia la suya.
+  const luisBook = await bookOf(luis);
+  assert.equal((await luis('POST', `/shared/${token}/copy`, { cookbookId: book })).status, 404, 'solo a recetarios propios');
+  const copy = (await luis('POST', `/shared/${token}/copy`, { cookbookId: luisBook })).body;
+  assert.equal((await luis('PUT', `/recipes/${copy.id}`, { ...recipe, title: 'La mía' })).status, 200);
+  assert.equal((await luis('PUT', `/recipes/${id}`, recipe)).status, 404);
+  assert.equal((await anon('GET', `/shared/${token}`)).body.title, recipe.title);
+  assert.equal((await luis('GET', `/recipes/${copy.id}`)).body.shareToken, null, 'la copia no queda compartida');
+
+  assert.equal((await luis('DELETE', `/recipes/${id}/share`)).status, 404);
+  assert.equal((await ana('DELETE', `/recipes/${id}/share`)).status, 200);
+  assert.equal((await anon('GET', `/shared/${token}`)).status, 404);
+  assert.equal((await fetch(`${base}/r/${token}`)).status, 404);
+  assert.notEqual((await ana('POST', `/recipes/${id}/share`)).body.token, token, 'el enlace viejo no revive');
+  assert.equal((await luis('GET', `/recipes/${copy.id}`)).status, 200);
+});

@@ -23,6 +23,7 @@ const ICONS = {
   calendar: 'M4 6h16v14H4zM4 10.500h16M8 3.500v4M16 3.500v4',
   pencil: 'M4 20l1-4L16 5l3 3L8 19z',
   settings: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4.500v5M8 14.500v5',
+  share: 'M12 15V4M8 7.500L12 3.500l4 3.500M6 11H5v9h14v-9h-1',
   up: 'M6 15l6-6 6 6',
   down: 'M6 9l6 6 6-6',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.500 20.500c0-4 3.500-6 7.500-6s7.500 2 7.500 6',
@@ -253,6 +254,8 @@ function field(label, props) {
 // Una invitación llega como #/invitacion/CODIGO: esa parte de la dirección no pasa por los registros del servidor.
 const invitationCode = () => /^#\/invitacion\/([\w-]+)/.exec(location.hash)?.[1] ?? '';
 
+const isSharedLink = () => location.hash.startsWith('#/compartida/');
+
 function showLogin(creating = Boolean(invitationCode())) {
   say();
   closeDialogs();
@@ -287,7 +290,8 @@ function showLogin(creating = Boolean(invitationCode())) {
     className: 'quiet',
     textContent: creating ? 'Ya tengo cuenta' : 'Crear una cuenta',
     onclick: () => showLogin(!creating),
-  }));
+  }),
+  isSharedLink() && el('button', { type: 'button', className: 'quiet', textContent: 'Volver a la receta', onclick: render }));
   view.replaceChildren(
     el('div', { className: 'welcome' },
       el('img', { src: '/icon-192.png', alt: '' }),
@@ -346,6 +350,47 @@ function openUsername() {
 }
 
 // Fuera de https el navegador no da acceso al portapapeles, así que se copia seleccionando el texto.
+function openShare(recipe) {
+  const sheet = openSheet('Compartir receta');
+  const box = el('div', { className: 'actions' });
+  sheet.append(box);
+  const fill = () => {
+    const token = recipe.shareToken;
+    if (!token) {
+      box.replaceChildren(
+        el('p', { className: 'muted', textContent: 'Quien tenga el enlace podrá ver la receta sin cuenta, y guardarse una copia si tiene cuenta. Nadie podrá cambiar la tuya.' }),
+        el('button', {
+          className: 'primary',
+          textContent: 'Crear enlace',
+          onclick: attempt(async () => {
+            ({ token: recipe.shareToken } = await send('POST', `/recipes/${recipe.id}/share`));
+            fill();
+          }),
+        }),
+      );
+      return;
+    }
+    const { buttons, problem } = linkButtons(`${location.origin}/r/${token}`, `${recipe.title}:`);
+    box.replaceChildren(...[
+      el('p', { className: 'muted', textContent: 'Cualquiera con el enlace puede ver la receta, con los cambios que hagas. Quien la vea no puede cambiarla.' }),
+      insecureNotice('Para compartir con alguien de fuera de tu red'),
+      buttons,
+      problem,
+      el('button', {
+        className: 'danger',
+        textContent: 'Dejar de compartir',
+        onclick: attempt(async () => {
+          await send('DELETE', `/recipes/${recipe.id}/share`);
+          recipe.shareToken = null;
+          sheet.close();
+          say('El enlace ya no funciona. Las copias que se hayan guardado siguen ahí.');
+        }),
+      }),
+    ].filter(Boolean));
+  };
+  fill();
+}
+
 async function copyText(text, inside) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text);
   const area = el('textarea', { value: text, readOnly: true, className: 'offscreen' });
@@ -395,38 +440,48 @@ function openUser(user, defaultLimit) {
   }));
 }
 
-async function openInvitation() {
-  const { code } = await send('POST', '/invitations');
-  const url = `${location.origin}/#/invitacion/${code}`;
+// Botones de enviar y copiar un enlace, con el aviso si no se puede copiar.
+function linkButtons(url, text) {
   const problem = el('p', { className: 'error', hidden: true });
   problem.setAttribute('role', 'alert');
-  const copyButton = (label, text, className) => {
+  const copyButton = (label, value, className) => {
     const button = el('button', { className, textContent: label });
     button.addEventListener('click', async () => {
       try {
-        await copyText(text, sheet);
+        await copyText(value, button.closest('dialog'));
         problem.hidden = true;
         button.textContent = 'Copiado';
         setTimeout(() => { button.textContent = label; }, 2000);
         button.focus();
       } catch {
-        problem.textContent = `No se ha podido copiar. Cópialo a mano: ${text}`;
+        problem.textContent = `No se ha podido copiar. Cópialo a mano: ${value}`;
         problem.hidden = false;
       }
     });
     return button;
   };
+  const buttons = el('div', { className: 'actions' },
+    navigator.share && el('button', {
+      className: 'primary',
+      textContent: 'Enviar enlace',
+      onclick: () => navigator.share({ title: 'Recetario', text, url }).catch(() => {}), // Cerrar el menú de compartir no es un fallo.
+    }),
+    copyButton('Copiar enlace', url, navigator.share ? 'quiet' : 'primary'),
+  );
+  return { buttons, copyButton, problem };
+}
+const insecureNotice = (whom) => location.protocol !== 'https:' && el('p', {
+  className: 'notice',
+  textContent: `Has entrado por ${location.host} sin https, y el enlace llevará a esa misma dirección. ${whom}, entra antes por tu dirección con https.`,
+});
+
+async function openInvitation() {
+  const { code } = await send('POST', '/invitations');
+  const { buttons, copyButton, problem } = linkButtons(`${location.origin}/#/invitacion/${code}`, 'Crea tu cuenta en Recetario:');
   const sheet = openSheet('Invitación',
     el('p', { className: 'muted', textContent: 'Sirve para crear una sola cuenta y caduca en 7 días. Envíala ahora: no se volverá a mostrar.' }),
-    location.protocol !== 'https:' && el('p', { className: 'notice', textContent: `Has entrado por ${location.host} sin https, y el enlace llevará a esa misma dirección. Para invitar a alguien de fuera de tu red, entra antes por tu dirección con https.` }),
-    el('div', { className: 'actions' },
-      navigator.share && el('button', {
-        className: 'primary',
-        textContent: 'Enviar enlace',
-        onclick: () => navigator.share({ title: 'Recetario', text: 'Crea tu cuenta en Recetario:', url }).catch(() => {}), // Cerrar el menú de compartir no es un fallo.
-      }),
-      copyButton('Copiar enlace', url, navigator.share ? 'quiet' : 'primary'),
-    ),
+    insecureNotice('Para invitar a alguien de fuera de tu red'),
+    buttons,
     el('p', { className: 'muted or', textContent: 'O dale solo el código' }),
     el('div', { className: 'code' }, el('span', { textContent: code }), copyButton('Copiar', code, 'quiet')),
     problem,
@@ -858,7 +913,7 @@ async function cookbookScreen(id) {
   ];
 }
 
-function openCopy(recipe) {
+function openCopy(recipe, path = `/recipes/${recipe.id}`) {
   const others = me.cookbooks.filter((b) => b.id !== recipe.cookbookId);
   if (!others.length) return openNewCookbook();
   const problem = el('p', { className: 'error', hidden: true });
@@ -869,7 +924,7 @@ function openCopy(recipe) {
         textContent: b.name,
         onclick: async () => {
           try {
-            await send('POST', `/recipes/${recipe.id}/copy`, { cookbookId: b.id });
+            await send('POST', `${path}/copy`, { cookbookId: b.id });
             sheet.close();
             say(`Copiada en «${b.name}».`);
           } catch (err) {
@@ -952,8 +1007,8 @@ const MACROS = [
   { key: 'fat', label: 'Grasas', field: 'Grasas (g)', unit: 'g' },
 ];
 
-async function recipeScreen(id) {
-  const r = await api(`/recipes/${id}`);
+// La receta entera, para las propias y las compartidas por enlace. Solo cambian los botones de arriba y de abajo.
+function recipeArticle(r, top, manage) {
   const facts = [
     ['Para', r.servings],
     ['Preparación', minutes(r.prepMinutes)],
@@ -961,27 +1016,16 @@ async function recipeScreen(id) {
     ['Total', minutes(r.totalMinutes)],
   ].filter(([, value]) => value);
   const macros = MACROS.filter(({ key }) => r.nutrition?.[key] != null);
-  const calculate = attempt(async () => {
-    say('Calculando las calorías…', { busy: true });
-    await send('POST', `/recipes/${id}/nutrition`);
-    if (location.hash === `#/receta/${id}`) await render();
-    say('Calorías calculadas.');
-  });
-  const utensils = r.utensils?.length > 0 && el('p', { className: 'chips' }, r.utensils.map((name) => el('a', { className: 'chip', href: utensilLink(name), textContent: name })));
+  // Sin cuenta no hay recetas en las que buscar el utensilio.
+  const utensils = r.utensils?.length > 0 && el('p', { className: 'chips' }, r.utensils.map((name) =>
+    (me ? el('a', { className: 'chip', href: utensilLink(name), textContent: name }) : el('b', { className: 'chip', textContent: name }))));
 
   return [
     el('article', { className: 'recipe' },
-      el('div', { className: 'top' },
-        fromCalendar || !r.cookbookId
-          ? iconLink('back', 'Volver al calendario', '#/calendario')
-          : iconLink('back', `Volver a ${r.cookbookName}`, bookLink(r.cookbookId)),
-        el('span', { className: 'spacer' }),
-        r.cookbookId && iconButton('calendar', 'Añadir al calendario', attempt(() => openPlanRecipe(r))),
-        el('button', { className: 'quiet', textContent: 'Copiar a recetario', onclick: () => openCopy(r) }),
-      ),
+      top,
       r.image && cover(r.title, r.image),
       el('h1', { textContent: r.title }),
-      r.addedBy && r.addedById !== me.user.id && el('p', { className: 'muted', textContent: `Añadida por ${r.addedBy}` }),
+      r.addedBy && r.addedById !== me?.user.id && el('p', { className: 'muted', textContent: `Añadida por ${r.addedBy}` }),
       r.summary && el('p', { className: 'summary', textContent: r.summary }),
       facts.length > 0 && el('dl', { className: 'facts' },
         facts.map(([name, value]) => el('div', {}, el('dt', { textContent: name }), el('dd', { textContent: value }))),
@@ -1009,37 +1053,76 @@ async function recipeScreen(id) {
         ),
       ),
       r.sources?.length > 0 && el('p', { className: 'muted', textContent: `Leída de: ${r.sources.join(', ')}.${AUDIO[r.audio] ?? ''}` }),
-      el('div', { className: 'manage' },
-        r.canEdit && el('a', { className: 'button quiet', href: `#/receta/${id}/editar`, textContent: 'Editar' }),
-        r.canEdit && r.ingredients.length > 0 && el('button', { className: 'quiet', textContent: macros.length ? 'Recalcular calorías' : 'Calcular calorías', onclick: calculate }),
-        r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
-        r.sourceUrl && r.canEdit && el('button', {
-          className: 'quiet',
-          textContent: 'Volver a leer',
-          onclick: attempt(async () => {
-            if (!(await ask('¿Volver a leer la receta?', r.edited
-              ? 'Se sustituirá por una lectura nueva y perderás los cambios que has hecho a mano.'
-              : 'Se sustituirá por una lectura nueva del enlace original.', 'Volver a leer'))) return;
-            await send('POST', `/recipes/${id}/reread`);
-            location.hash = bookLink(r.cookbookId);
-          }),
-        }),
-        r.canEdit && el('button', {
-          className: 'danger',
-          textContent: 'Borrar receta',
-          onclick: attempt(async () => {
-            if (!(await ask('¿Borrar esta receta?', `«${r.title}» desaparecerá de «${r.cookbookName}».`, 'Borrar'))) return;
-            await send('DELETE', `/recipes/${id}`);
-            location.hash = bookLink(r.cookbookId);
-            say('Receta borrada.');
-          }),
-        }),
-      ),
+      manage,
     ),
     r.steps.some((s) => !partName(s)) && el('div', { className: 'cook-bar' },
       el('button', { className: 'primary', textContent: 'Empezar a cocinar', onclick: () => openCooking(r) }),
     ),
   ];
+}
+
+async function recipeScreen(id) {
+  const r = await api(`/recipes/${id}`);
+  const calculate = attempt(async () => {
+    say('Calculando las calorías…', { busy: true });
+    await send('POST', `/recipes/${id}/nutrition`);
+    if (location.hash === `#/receta/${id}`) await render();
+    say('Calorías calculadas.');
+  });
+  return recipeArticle(r,
+    el('div', { className: 'top' },
+      fromCalendar || !r.cookbookId
+        ? iconLink('back', 'Volver al calendario', '#/calendario')
+        : iconLink('back', `Volver a ${r.cookbookName}`, bookLink(r.cookbookId)),
+      el('span', { className: 'spacer' }),
+      r.cookbookId && iconButton('calendar', 'Añadir al calendario', attempt(() => openPlanRecipe(r))),
+      r.canEdit && iconButton('share', 'Compartir', () => openShare(r)),
+      el('button', { className: 'quiet', textContent: 'Copiar', title: 'Copiar a otro recetario', onclick: () => openCopy(r) }),
+    ),
+    el('div', { className: 'manage' },
+      r.canEdit && el('a', { className: 'button quiet', href: `#/receta/${id}/editar`, textContent: 'Editar' }),
+      r.canEdit && r.ingredients.length > 0 && el('button', { className: 'quiet', textContent: r.nutrition ? 'Recalcular calorías' : 'Calcular calorías', onclick: calculate }),
+      r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
+      r.sourceUrl && r.canEdit && el('button', {
+        className: 'quiet',
+        textContent: 'Volver a leer',
+        onclick: attempt(async () => {
+          if (!(await ask('¿Volver a leer la receta?', r.edited
+            ? 'Se sustituirá por una lectura nueva y perderás los cambios que has hecho a mano.'
+            : 'Se sustituirá por una lectura nueva del enlace original.', 'Volver a leer'))) return;
+          await send('POST', `/recipes/${id}/reread`);
+          location.hash = bookLink(r.cookbookId);
+        }),
+      }),
+      r.canEdit && el('button', {
+        className: 'danger',
+        textContent: 'Borrar receta',
+        onclick: attempt(async () => {
+          if (!(await ask('¿Borrar esta receta?', `«${r.title}» desaparecerá de «${r.cookbookName}».`, 'Borrar'))) return;
+          await send('DELETE', `/recipes/${id}`);
+          location.hash = bookLink(r.cookbookId);
+          say('Receta borrada.');
+        }),
+      }),
+    ),
+  );
+}
+
+// Receta abierta con un enlace. Se puede ver sin cuenta.
+async function sharedScreen(token) {
+  const path = `/shared/${token}`;
+  const r = await api(path);
+  return recipeArticle(r,
+    el('div', { className: 'top' },
+      me && iconLink('back', 'Ir a mis recetas', '#/'),
+      el('span', { className: 'spacer' }),
+      me
+        ? el('button', { className: 'quiet', textContent: 'Guardar en mi recetario', onclick: () => openCopy(r, path) })
+        : el('button', { className: 'quiet', textContent: 'Entrar para guardarla', onclick: () => showLogin(false) }),
+    ),
+    r.sourceUrl && el('div', { className: 'manage' },
+      el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' })),
+  );
 }
 
 const EMPTY_RECIPE = { title: '', ingredients: [], steps: [], utensils: [], image: null };
@@ -1671,7 +1754,7 @@ function showBar(page) {
     tab('books', 'Recetarios', '#/recetarios', page.startsWith('recetario')),
     account,
   );
-  bar.hidden = page === 'receta';
+  bar.hidden = page === 'receta' || page === 'compartida';
 }
 
 let turn = 0;
@@ -1682,8 +1765,13 @@ async function render() {
   const [, page = '', id, sub] = location.hash.split('/');
   let nodes;
   try {
-    me = await api('/me');
-    currentBook = me.cookbooks[0].id;
+    try {
+      me = await api('/me');
+    } catch (err) {
+      if (err.status !== 401 || !isSharedLink()) throw err;
+      me = null;
+    }
+    currentBook = me?.cookbooks[0].id;
     // Quien ya ha entrado no necesita la invitación.
     if (page === 'invitacion') {
       history.replaceState(history.state, '', '/');
@@ -1692,6 +1780,7 @@ async function render() {
     }
     if (page !== 'receta') fromCalendar = page === 'calendario';
     if (page === 'receta' && sub === 'editar') nodes = await editScreen(id);
+    else if (page === 'compartida') nodes = await sharedScreen(id);
     else if (page === 'nueva') nodes = await editScreen(null, id);
     else if (page === 'receta') nodes = await recipeScreen(id);
     else if (page === 'cuenta') nodes = accountScreen();
@@ -1722,6 +1811,7 @@ async function render() {
   const update = () => {
     view.replaceChildren(...nodes.filter(Boolean));
     if (me) showBar(page);
+    else bar.hidden = true;
     scrollTo(0, 0);
   };
   if (document.startViewTransition && !calm.matches) {
@@ -1736,6 +1826,10 @@ async function render() {
 // ---------- Botón Atrás ----------
 // Debajo de la primera pantalla se deja una entrada de más en el historial (la 0), para que Atrás no cierre la app sin avisar.
 // Cada entrada lleva su posición: así se distingue volver atrás de abrir una pantalla nueva.
+
+// Los enlaces de recetas son /r/…, para que otras apps puedan enseñar su nombre y su foto.
+const sharedPath = /^\/r\/([0-9a-f]+)$/.exec(location.pathname);
+if (sharedPath) history.replaceState(history.state, '', `/#/compartida/${sharedPath[1]}`);
 
 let position = history.state?.i ?? 0;
 let shownHash = location.hash;
