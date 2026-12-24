@@ -399,7 +399,7 @@ test('recetarios compartidos y permisos', async () => {
   const linked = await add(ana, { url: 'https://blog.example/x', cookbookId: family });
   assert.equal((await luis('POST', `/recipes/${linked.id}/reread`)).status, 403);
   assert.equal((await ana('POST', `/recipes/${copy.id}/reread`)).status, 400, 'no viene de un enlace');
-  assert.equal((await ana('POST', `/recipes/${linked.id}/reread`)).status, 200);
+  assert.equal((await ana('POST', `/recipes/${linked.id}/reread`)).status, 403, 'solo los administradores');
   await queue.idle();
   assert.deepEqual((await luis('GET', '/recipes')).body.map((r) => r.id).sort(), [copy.id, byLuis.id, linked.id].sort(), 'solo las suyas');
   assert.equal((await ana('DELETE', `/recipes/${byLuis.id}`)).status, 200);
@@ -750,4 +750,60 @@ test('un enlace de la propia app se copia sin leerlo con la IA', async () => {
 
   await ana('DELETE', `/recipes/${recipe.id}/share`);
   assert.equal((await send(luis, `${base}/r/${token}`)).status, 404, 'si ya no se comparte, tampoco se lee a medias');
+});
+
+test('cada enlace se lee una vez y solo los administradores lo vuelven a leer', async () => {
+  const boss = await newAdmin('rel-jefa');
+  const admin = (...args) => call(boss, ...args);
+  const [ana, luis] = await Promise.all(['rel-ana', 'rel-luis'].map(newAccount));
+  const url = 'https://blog.example/una-vez';
+  const left = async (user) => (await user('GET', '/me')).body.reads.left;
+  const mine = await add(ana, { url });
+  const edit = { title: 'Mi versión', summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: null, ingredients: ['Sal'], steps: ['Sala.'], utensils: [], notes: '' };
+  await ana('PUT', `/recipes/${mine.id}`, edit);
+
+  // Otra persona recibe la lectura original sin gastar lecturas, y la edición de Ana sigue igual.
+  const before = await left(luis);
+  const second = (await luis('POST', '/import', { url })).body;
+  assert.deepEqual([second.added, second.recipe.title, second.recipe.steps], [true, mine.title, mine.steps]);
+  assert.equal(await left(luis), before);
+  assert.equal((await ana('POST', '/import', { url })).body.recipe.title, 'Mi versión', 'quien ya la tiene abre la suya');
+
+  // Aunque se borren todas las copias, el original sigue.
+  await ana('DELETE', `/recipes/${mine.id}`);
+  await luis('DELETE', `/recipes/${second.recipe.id}`);
+  const back = (await ana('POST', '/import', { url })).body.recipe;
+  assert.equal(back.title, mine.title);
+
+  // Relectura: Ana la pide y un administrador la acepta, sin gastar lecturas de Ana.
+  assert.equal((await ana('POST', `/recipes/${back.id}/reread`)).status, 403);
+  assert.equal((await luis('POST', `/recipes/${back.id}/reread-request`)).status, 404);
+  await ana('PUT', `/recipes/${back.id}`, edit);
+  await ana('POST', `/recipes/${back.id}/reread-request`);
+  await ana('POST', `/recipes/${back.id}/reread-request`);
+  assert.equal((await ana('GET', `/recipes/${back.id}`)).body.rereadRequested, true);
+  assert.equal((await ana('GET', '/requests')).status, 403);
+  const [request, ...others] = (await admin('GET', '/requests')).body;
+  assert.deepEqual([request.title, request.username, request.sourceUrl, others.length], ['Mi versión', 'rel-ana', url, 0]);
+  assert.equal((await admin('GET', '/me')).body.requests, 1);
+  assert.equal((await ana('GET', '/me')).body.requests, 0);
+  assert.equal((await ana('POST', `/requests/${request.id}`)).status, 403);
+  const reads = await left(ana);
+  assert.equal((await admin('POST', `/requests/${request.id}`)).status, 200);
+  await queue.idle();
+  const fresh = (await ana('GET', `/recipes/${back.id}`)).body;
+  assert.deepEqual([fresh.title, fresh.rereadRequested], [mine.title, false]);
+  assert.equal(await left(ana), reads);
+  assert.equal((await admin('POST', `/requests/${request.id}`)).status, 404);
+
+  // Rechazar la quita sin tocar la receta.
+  await ana('POST', `/recipes/${back.id}/reread-request`);
+  const [again] = (await admin('GET', '/requests')).body;
+  assert.equal((await admin('DELETE', `/requests/${again.id}`)).status, 200);
+  assert.equal((await ana('GET', `/recipes/${back.id}`)).body.rereadRequested, false);
+
+  // Calcular por primera vez sí; recalcular, solo administradores.
+  await ana('PUT', `/recipes/${back.id}`, { ...edit, nutrition: null });
+  assert.equal((await ana('POST', `/recipes/${back.id}/nutrition`)).status, 200);
+  assert.equal((await ana('POST', `/recipes/${back.id}/nutrition`)).status, 403);
 });

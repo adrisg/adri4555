@@ -150,6 +150,16 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     return db.copyRecipe(recipe.id, cookbook.id, user.id);
   }
 
+  function requireLinked(id, user) {
+    const recipe = requireEditable(id, user);
+    if (!recipe.sourceUrl) throw new UserError(400, 'Esta receta no viene de un enlace. Compártela otra vez.');
+    return recipe;
+  }
+  function reread({ id, cookbookId, title, image }, userId, payload) {
+    if (db.jobs(userId).some((j) => j.recipeId === id && j.status !== 'failed')) return;
+    queue.add({ userId, cookbookId, recipeId: id, title, image, payload });
+  }
+
   function requireAdmin(user) {
     if (!user.isAdmin) throw new UserError(403, 'Solo puede hacerlo un administrador.');
   }
@@ -207,6 +217,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       cookbooks: db.cookbooks(user.id),
       reads: db.reads(user.id),
       utensils: UTENSILS,
+      requests: user.isAdmin ? db.rereadRequests().length : 0,
       updateAvailable: user.isAdmin && Boolean(updates.status()?.news.length),
     })],
     ['POST', '/logout', ({ req, res }) => {
@@ -381,6 +392,9 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       if (own && new URL(link).host === req.headers.host) requireShared(own[1]);
       const recipe = link && db.findByUrl(cookbook.id, link);
       if (recipe) return { recipe };
+      // Si ya se leyó alguna vez, se da aquella lectura, aunque la receta se haya editado o borrado.
+      const read = link && db.original(link);
+      if (read) return { recipe: db.addRecipe(read, { cookbookId: cookbook.id, userId: user.id, sourceUrl: link }), added: true };
       const waiting = link && db.jobs(user.id).find((j) => j.link === link && j.cookbookId === cookbook.id);
       if (waiting) {
         if (waiting.status === 'failed') queue.retry(waiting.id);
@@ -411,7 +425,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       // Vista desde un calendario, no se dice en qué recetario ajeno está.
       const hidden = !inCookbooks(recipe, user) && { cookbookId: null, cookbookName: null, cookbookOwnerId: null };
       const editable = canEdit(recipe, user);
-      return { ...recipe, ...hidden, canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null };
+      return { ...recipe, ...hidden, canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id) };
     }],
     ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
       const { cookbookId } = await readBody(req, Copy);
@@ -443,6 +457,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     // Gasta una lectura, porque también usa la IA.
     ['POST', '/recipes/:id/nutrition', async ({ user, ids: [id] }) => {
       const recipe = requireEditable(id, user);
+      if (recipe.nutrition && !user.isAdmin) throw new UserError(403, 'Solo un administrador puede volver a calcularlas. Puedes corregirlas en Editar.');
       if (!recipe.ingredients.length) throw new UserError(400, 'Añade antes los ingredientes.');
       if (calculating.has(user.id)) throw new UserError(429, 'Ya se está calculando otra receta. Espera un momento.');
       db.requireReads(user.id);
@@ -457,11 +472,31 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
         calculating.delete(user.id);
       }
     }],
-    ['POST', '/recipes/:id/reread', async ({ user, ids: [id] }) => {
-      const recipe = requireEditable(id, user);
-      if (!recipe.sourceUrl) throw new UserError(400, 'Esta receta no viene de un enlace. Compártela otra vez.');
-      if (db.jobs(user.id).some((j) => j.recipeId === recipe.id && j.status !== 'failed')) return;
-      queue.add({ userId: user.id, cookbookId: recipe.cookbookId, recipeId: recipe.id, title: recipe.title, image: recipe.image });
+    // Volver a leer gasta IA, así que lo hacen los administradores. Los demás lo piden.
+    ['POST', '/recipes/:id/reread', ({ user, ids: [id] }) => {
+      const recipe = requireLinked(id, user);
+      requireAdmin(user);
+      reread(recipe, user.id);
+      const request = db.rereadRequests().find((q) => q.recipeId === recipe.id);
+      if (request) db.removeRereadRequest(request.id); // Ya está atendida.
+    }],
+    ['POST', '/recipes/:id/reread-request', ({ user, ids: [id] }) => {
+      db.requestReread(requireLinked(id, user).id, user.id);
+    }],
+    ['GET', '/requests', ({ user }) => {
+      requireAdmin(user);
+      return db.rereadRequests().map(({ id, title, image, username, sourceUrl }) => ({ id, title, image, username, sourceUrl }));
+    }],
+    ['POST', '/requests/:id', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      const request = db.rereadRequests().find((q) => q.id === Number(id));
+      if (!request) throw new UserError(404, 'Esa petición ya no está.');
+      reread({ ...request, id: request.recipeId }, request.userId, { free: true });
+      db.removeRereadRequest(request.id);
+    }],
+    ['DELETE', '/requests/:id', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      if (!db.removeRereadRequest(Number(id))) throw new UserError(404, 'Esa petición ya no está.');
     }],
     ['DELETE', '/recipes/:id', ({ user, ids: [id] }) => {
       db.removeRecipe(requireEditable(id, user).id);

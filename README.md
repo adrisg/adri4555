@@ -8,6 +8,7 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 - **Vídeos de YouTube, TikTok, Instagram y Facebook:** se leen la descripción, los subtítulos y los comentarios del autor, según lo que permita cada web. Instagram y Facebook a menudo exigen iniciar sesión: en ese caso, comparte capturas. En los de hasta 5 minutos, además, se miran los fotogramas y, si no hay subtítulos, se transcribe el audio en tu propio servidor. Cada receta indica de dónde se ha leído.
 - **Textos y fotos:** los lee la IA.
 - **Cola de lectura:** lo compartido aparece al momento con su miniatura y se lee en segundo plano, de una en una.
+- **Cada enlace se lee una vez:** la lectura original se guarda aparte, y se reutiliza sin gastar IA aunque la receta se edite o se borre. Volver a leerlo es cosa de los administradores; los demás lo piden desde la receta.
 - **Compartir:** cada receta puede tener un enlace para verla sin cuenta. Quien tiene cuenta puede guardarse una copia. El enlace se quita cuando se quiera.
 - **Calorías y macros:** por ración, de la fuente o calculadas por la IA. Se pueden corregir a mano.
 - **Límite de lecturas:** cada usuario puede leer 30 recetas al mes con la IA. Los administradores, que no tienen límite, cambian ese número para todos o para cada uno, y pueden dar lecturas extra.

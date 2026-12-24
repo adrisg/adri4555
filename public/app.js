@@ -559,23 +559,46 @@ function accountTabs(page) {
     if (target === page) link.setAttribute('aria-current', 'page');
     return link;
   };
+  const users = tab('Usuarios', 'usuarios');
+  if (me.requests) {
+    users.classList.add('news-dot');
+    users.setAttribute('aria-label', 'Usuarios, hay peticiones');
+  }
   const app = tab('App', 'app');
   if (me.updateAvailable) {
     app.classList.add('news-dot');
     app.setAttribute('aria-label', 'App, hay una versión nueva');
   }
-  const tabs = el('nav', { className: 'views three' }, tab('Mi cuenta', 'cuenta'), tab('Usuarios', 'usuarios'), app);
+  const tabs = el('nav', { className: 'views three' }, tab('Mi cuenta', 'cuenta'), users, app);
   tabs.setAttribute('aria-label', 'Cuenta');
   return tabs;
 }
 
 async function usersScreen() {
-  const [users, invitations, { limit }] = await Promise.all([api('/users'), api('/invitations'), api('/reads')]);
+  const [users, invitations, { limit }, requests] = await Promise.all([api('/users'), api('/invitations'), api('/reads'), api('/requests')]);
+  const answer = (method, request, message) => attempt(async () => {
+    await send(method, `/requests/${request.id}`);
+    await render();
+    say(message);
+  });
   const date = (ms) => new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'long' });
   return [
     el('div', { className: 'narrow' },
       accountTabs('usuarios'),
       el('h1', { textContent: 'Usuarios' }),
+      requests.length > 0 && el('section', {},
+        el('h2', { textContent: 'Piden volver a leer' }),
+        el('ul', { className: 'requests' }, requests.map((q) => el('li', {},
+          cover(q.title, q.image),
+          el('div', {},
+            el('strong', { textContent: q.title }),
+            el('small', { className: 'muted' }, `${q.username} · `, el('a', { href: q.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'ver original' })),
+            el('div', { className: 'answers' },
+              el('button', { textContent: 'Volver a leer', onclick: answer('POST', q, 'Aceptada. Se está leyendo.') }),
+              el('button', { className: 'quiet', textContent: 'Rechazar', onclick: answer('DELETE', q, 'Petición rechazada.') })),
+          ),
+        ))),
+        el('h2', { textContent: 'Cuentas' })),
       el('ul', { className: 'people' }, users.map((u) => el('li', {},
         cover(u.username),
         el('span', {}, u.username + (u.isAdmin ? ' (administrador)' : ''), el('small', { className: 'muted', textContent: readsOf(u.reads) })),
@@ -1081,9 +1104,20 @@ async function recipeScreen(id) {
     ),
     el('div', { className: 'manage' },
       r.canEdit && el('a', { className: 'button quiet', href: `#/receta/${id}/editar`, textContent: 'Editar' }),
-      r.canEdit && r.ingredients.length > 0 && el('button', { className: 'quiet', textContent: r.nutrition ? 'Recalcular calorías' : 'Calcular calorías', onclick: calculate }),
+      r.canEdit && r.ingredients.length > 0 && (me.user.isAdmin || !r.nutrition) && el('button', { className: 'quiet', textContent: r.nutrition ? 'Recalcular calorías' : 'Calcular calorías', onclick: calculate }),
       r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
-      r.sourceUrl && r.canEdit && el('button', {
+      r.sourceUrl && r.canEdit && !me.user.isAdmin && el('button', {
+        className: 'quiet',
+        disabled: r.rereadRequested,
+        textContent: r.rereadRequested ? 'Relectura pedida' : 'Pedir que se vuelva a leer',
+        onclick: attempt(async () => {
+          if (!(await ask('¿Pedir que se vuelva a leer?', `Lo decide un administrador. Si acepta, la receta se sustituirá por una lectura nueva${r.edited ? ' y perderás los cambios que has hecho a mano' : ''}.`, 'Enviar petición'))) return;
+          await send('POST', `/recipes/${id}/reread-request`);
+          await render();
+          say('Petición enviada a los administradores.');
+        }),
+      }),
+      r.sourceUrl && r.canEdit && me.user.isAdmin && el('button', {
         className: 'quiet',
         textContent: 'Volver a leer',
         onclick: attempt(async () => {
@@ -1741,9 +1775,9 @@ function showBar(page) {
     return link;
   };
   const account = tab('user', 'Cuenta', '#/cuenta', ['cuenta', 'usuarios', 'app'].includes(page));
-  if (me.updateAvailable) {
+  if (me.updateAvailable || me.requests) {
     account.classList.add('news-dot');
-    account.setAttribute('aria-label', 'Cuenta: hay una versión nueva');
+    account.setAttribute('aria-label', `Cuenta: ${me.requests ? 'hay peticiones' : 'hay una versión nueva'}`);
   }
   const add = iconButton('plus', 'Añadir receta', openAdd);
   add.className = 'primary';

@@ -225,6 +225,14 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .macro-fields { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem .75rem; margin-top: .6rem; }
 .macro-fields label { font-weight: 500; }
 .people small { display: block; }
+.requests { display: grid; gap: 1rem; margin: 0; padding: 0; list-style: none; }
+.requests li { display: flex; gap: .9rem; padding: .9rem; border-radius: 1.1rem; background: var(--soft); }
+.requests .cover { flex: none; width: 3.25rem; align-self: start; border-radius: .7rem; background: var(--bg); font-size: 1.3rem; }
+.requests li > div { min-width: 0; overflow-wrap: anywhere; }
+.requests small { display: block; font-size: .95rem; }
+.answers { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.answers button { min-height: 2.75rem; padding-inline: 1.1rem; }
+.answers .quiet { background: var(--bg); }
 .facts dt { color: var(--muted); font-size: .95rem; }
 .facts dd { margin: 0; font-size: 1.2rem; font-weight: 600; }
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem; margin: 1.6rem 0 .25rem; }

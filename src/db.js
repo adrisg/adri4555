@@ -79,6 +79,24 @@ export function openDb(path) {
     token TEXT NOT NULL UNIQUE
   )`);
 
+  // Lo que leyó la IA de cada enlace, tal cual. No depende de ninguna receta: sigue ahí aunque se editen o se borren todas.
+  const hadOriginals = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'originals'").get();
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS originals (url TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS reread_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      recipe_id INTEGER NOT NULL UNIQUE REFERENCES recipes ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE
+    );
+  `);
+  if (!hadOriginals) {
+    // De las recetas que ya había se guardan las que nadie ha cambiado, y de cada enlace la más reciente.
+    db.exec(`INSERT OR IGNORE INTO originals
+      SELECT source_url, data FROM recipes
+      WHERE source_url IS NOT NULL AND json_extract(data, '$.edited') IS NULL AND source_url NOT GLOB '*/r/${'[0-9a-f]'.repeat(32)}'
+      ORDER BY id DESC`);
+  }
+
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -237,6 +255,18 @@ export function openDb(path) {
       );
       return toRecipe(get(`${RECIPES} WHERE r.id = ?`, lastInsertRowid));
     },
+    original(url) {
+      const row = get('SELECT data FROM originals WHERE url = ?', url);
+      return row && JSON.parse(row.data);
+    },
+    saveOriginal: (url, recipe) => run('INSERT OR REPLACE INTO originals VALUES (?, ?)', url, JSON.stringify(recipe)),
+    requestReread: (recipeId, userId) => run('INSERT OR IGNORE INTO reread_requests (recipe_id, user_id) VALUES (?, ?)', recipeId, userId),
+    hasRereadRequest: (recipeId) => Boolean(get('SELECT 1 FROM reread_requests WHERE recipe_id = ?', recipeId)),
+    rereadRequests: () =>
+      all(`SELECT q.id, q.recipe_id AS recipeId, q.user_id AS userId, u.username, r.source_url AS sourceUrl, r.cookbook_id AS cookbookId,
+             json_extract(r.data, '$.title') AS title, json_extract(r.data, '$.image') AS image
+           FROM reread_requests q JOIN recipes r ON r.id = q.recipe_id JOIN users u ON u.id = q.user_id ORDER BY q.id`),
+    removeRereadRequest: (id) => run('DELETE FROM reread_requests WHERE id = ?', id).changes > 0,
     shareToken: (id) => get('SELECT token FROM shares WHERE recipe_id = ?', id)?.token ?? null,
     share(id, token) {
       run('INSERT OR IGNORE INTO shares VALUES (?, ?)', id, token);

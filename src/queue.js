@@ -21,7 +21,7 @@ export function createQueue({ db, importer }) {
           const fresh = await importer.readLink(old.sourceUrl, '', progress);
           if (isWanted()) {
             db.updateRecipe(old.id, { ...fresh, image: fresh.image ?? old.image });
-            db.countRead(job.userId);
+            if (!job.payload.free) db.countRead(job.userId);
           }
         }
       } else {
@@ -57,15 +57,16 @@ export function createQueue({ db, importer }) {
       db.recoverJobs(MAX_ATTEMPTS);
       kick();
     },
+    // Con payload.free no gasta lecturas: la ha autorizado un administrador.
     add(job) {
-      db.requireReads(job.userId);
+      if (!job.payload?.free) db.requireReads(job.userId);
       if (db.jobs(job.userId).length >= MAX_PENDING) throw new UserError(429, 'Hay demasiadas recetas en cola. Espera a que se lean algunas.');
       const id = db.addJob(job);
       kick();
       return id;
     },
     retry(id) {
-      db.requireReads(db.job(id).userId);
+      if (!db.jobPayload(id).free) db.requireReads(db.job(id).userId);
       db.updateJob(id, { status: 'queued', error: null, attempts: 0 });
       kick();
     },

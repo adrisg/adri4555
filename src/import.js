@@ -28,6 +28,12 @@ export const sharedLink = ({ text, url }) => findUrl(url) ?? findUrl(text);
 
 // target indica dónde guardar: { cookbookId, userId }.
 export function createImporter({ db, extract, fetchPage, readVideo = async () => null }) {
+  // Se guarda aparte lo leído de cada enlace, para dárselo tal cual a quien lo pida otra vez.
+  function keep(link, recipe) {
+    db.saveOriginal(link, recipe);
+    return recipe;
+  }
+
   // progress recibe el título y la foto en cuanto se conocen, para enseñarlos mientras se lee.
   async function readLink(link, sharedText = '', progress = () => {}) {
     if (isVideoUrl(link)) {
@@ -48,7 +54,7 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
           video.frames.length && 'imágenes',
           video.comments.length && 'comentarios del autor',
         ].filter(Boolean);
-        return { ...(await extract({ text: limit(text), images: video.frames })), image: video.image, sources, ...(video.audio && { audio: video.audio }) };
+        return keep(link, { ...(await extract({ text: limit(text), images: video.frames })), image: video.image, sources, ...(video.audio && { audio: video.audio }) });
       }
     }
 
@@ -64,12 +70,12 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
     progress({ ...(title && { title: title.slice(0, 200) }), image: page.recipe?.image ?? page.image });
     if (!page.recipe) {
       const text = sections({ mensaje_compartido: sharedText, pagina: page.text });
-      return {
+      return keep(link, {
         ...(await extract({ text: limit(text) })),
         image: page.image,
         // Que se note cuando de un vídeo solo se ha podido leer el texto.
         ...(isVideoUrl(link) && { sources: ['texto de la página'] }),
-      };
+      });
     }
 
     // La web ya trae la receta: la IA la redacta mejor y, si no está disponible, se guarda tal cual.
@@ -77,7 +83,7 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
     const known = { mensaje_compartido: sharedText, datos_de_la_receta: JSON.stringify(data) };
     const full = sections({ ...known, pagina: page.text });
     try {
-      return { ...keepDetail(await extract({ text: full.length > MAX_TEXT ? sections(known) : full }), page.recipe), image };
+      return keep(link, { ...keepDetail(await extract({ text: full.length > MAX_TEXT ? sections(known) : full }), page.recipe), image });
     } catch (err) {
       if (!(err instanceof UserError)) throw err;
       console.warn('Receta guardada sin IA:', err.message);
