@@ -338,30 +338,53 @@ function openUsername() {
   });
 }
 
+// Fuera de https el navegador no da acceso al portapapeles, así que se copia seleccionando el texto.
+async function copyText(text, inside) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const area = el('textarea', { value: text, readOnly: true, className: 'offscreen' });
+  inside.append(area); // Dentro del panel: lo de fuera no se puede seleccionar mientras está abierto.
+  area.select();
+  const done = document.execCommand('copy');
+  area.remove();
+  if (!done) throw new Error('copiar');
+}
+
 async function openInvitation() {
   const { code } = await send('POST', '/invitations');
   const url = `${location.origin}/#/invitacion/${code}`;
-  const copy = (text, done) => attempt(async () => {
-    await navigator.clipboard.writeText(text);
-    done.textContent = 'Copiado';
-  });
-  const copyButton = (label, text) => {
-    const button = el('button', { className: 'quiet', textContent: label });
-    button.onclick = copy(text, button);
+  const problem = el('p', { className: 'error', hidden: true });
+  problem.setAttribute('role', 'alert');
+  const copyButton = (label, text, className) => {
+    const button = el('button', { className, textContent: label });
+    button.addEventListener('click', async () => {
+      try {
+        await copyText(text, sheet);
+        problem.hidden = true;
+        button.textContent = 'Copiado';
+        setTimeout(() => { button.textContent = label; }, 2000);
+        button.focus();
+      } catch {
+        problem.textContent = `No se ha podido copiar. Cópialo a mano: ${text}`;
+        problem.hidden = false;
+      }
+    });
     return button;
   };
   const sheet = openSheet('Invitación',
     el('p', { className: 'muted', textContent: 'Sirve para crear una sola cuenta y caduca en 7 días. Envíala ahora: no se volverá a mostrar.' }),
-    el('p', { className: 'code', textContent: code }),
+    location.protocol !== 'https:' && el('p', { className: 'notice', textContent: `Has entrado por ${location.host} sin https, y el enlace llevará a esa misma dirección. Para invitar a alguien de fuera de tu red, entra antes por tu dirección con https.` }),
     el('div', { className: 'actions' },
       navigator.share && el('button', {
         className: 'primary',
         textContent: 'Enviar enlace',
         onclick: () => navigator.share({ title: 'Recetario', text: 'Crea tu cuenta en Recetario:', url }).catch(() => {}), // Cerrar el menú de compartir no es un fallo.
       }),
-      copyButton('Copiar enlace', url),
-      copyButton('Copiar código', code),
+      copyButton('Copiar enlace', url, navigator.share ? 'quiet' : 'primary'),
     ),
+    el('p', { className: 'muted or', textContent: 'O dale solo el código' }),
+    el('div', { className: 'code' }, el('span', { textContent: code }), copyButton('Copiar', code, 'quiet')),
+    problem,
+    el('button', { className: 'quiet close', textContent: 'Cerrar', onclick: () => sheet.close() }),
   );
   sheet.addEventListener('close', attempt(async () => {
     if (location.hash === '#/cuenta') await render();
