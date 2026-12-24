@@ -30,6 +30,7 @@ EOF
   )
 fi
 
+export YTDLP_SEMANA; YTDLP_SEMANA=$(date +%G-%V)
 echo "Preparando Recetario. La primera vez tarda un poco."
 if ! docker compose up -d --build --wait --wait-timeout 90; then
   echo "No ha arrancado. Mira el error con: docker compose logs" >&2

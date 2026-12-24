@@ -43,11 +43,9 @@ function iconButton(name, label, onclick) {
   return button;
 }
 
-// Foto o, si no hay o no carga, la inicial sobre un color propio de cada nombre.
+// Foto o, si no hay o no carga, la inicial sobre gris.
 function cover(name, image) {
-  const tone = [...name].reduce((hash, c) => (hash * 31 + c.codePointAt(0)) % 9973, 7) % 5;
   const box = el('span', { className: 'cover' }, [...name.trim()][0] ?? '?');
-  box.dataset.tone = tone;
   box.setAttribute('aria-hidden', 'true');
   if (image) {
     const img = el('img', { src: image, alt: '', loading: 'lazy' });
@@ -180,7 +178,7 @@ async function processShared() {
     say(err.message, {
       sticky: true,
       actions: [
-        el('button', { className: 'yolk', textContent: 'Reintentar', onclick: processShared }),
+        el('button', { className: 'primary', textContent: 'Reintentar', onclick: processShared }),
         el('button', { textContent: 'Descartar', onclick: async () => { await caches.delete(SHARED); say(); } }),
       ],
     });
@@ -195,7 +193,7 @@ function openAdd() {
   const problem = el('p', { className: 'error', hidden: true });
   problem.setAttribute('role', 'alert');
   const photo = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
-  const read = el('button', { className: 'yolk', textContent: 'Leer receta' });
+  const read = el('button', { className: 'primary', textContent: 'Leer receta' });
   const pick = el('button', { type: 'button', className: 'quiet', onclick: () => photo.click() }, icon('camera'), 'Usar fotos');
 
   async function submit(makePayload) {
@@ -421,7 +419,7 @@ async function cookbookScreen(id) {
                 ? 'En cualquier app, pulsa Compartir y elige Recetario.'
                 : 'Añade una aquí o cópiala desde otro recetario.',
             }),
-            el('button', { className: 'yolk', textContent: 'Añadir receta', onclick: openAdd }),
+            el('button', { className: 'primary', textContent: 'Añadir receta', onclick: openAdd }),
           ]),
     );
     list.replaceChildren(
@@ -501,6 +499,7 @@ async function recipeScreen(id) {
       r.image && cover(r.title, r.image),
       el('h1', { textContent: r.title }),
       r.addedBy && r.addedById !== me.user.id && el('p', { className: 'muted', textContent: `Añadida por ${r.addedBy}` }),
+      r.summary && el('p', { className: 'summary', textContent: r.summary }),
       facts.length > 0 && el('dl', { className: 'facts' },
         facts.map(([name, value]) => el('div', {}, el('dt', { textContent: name }), el('dd', { textContent: value }))),
       ),
@@ -523,6 +522,23 @@ async function recipeScreen(id) {
       ),
       el('div', { className: 'manage' },
         r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
+        r.sourceUrl && r.canDelete && el('button', {
+          className: 'quiet',
+          textContent: 'Volver a leer',
+          onclick: attempt(async (event) => {
+            const button = event.currentTarget;
+            if (!(await ask('¿Volver a leer la receta?', 'Se sustituirá por una lectura nueva del enlace original.', 'Volver a leer'))) return;
+            button.disabled = true;
+            say('Leyendo la receta…', { busy: true });
+            try {
+              await send('POST', `/recipes/${id}/reread`);
+              if (location.hash === `#/receta/${id}`) await render();
+              say('Receta actualizada.');
+            } finally {
+              button.disabled = false;
+            }
+          }),
+        }),
         r.canDelete && el('button', {
           className: 'danger',
           textContent: 'Borrar receta',
@@ -536,7 +552,7 @@ async function recipeScreen(id) {
       ),
     ),
     r.steps.length > 0 && el('div', { className: 'cook-bar' },
-      el('button', { className: 'yolk', textContent: 'Empezar a cocinar', onclick: () => openCooking(r) }),
+      el('button', { className: 'primary', textContent: 'Empezar a cocinar', onclick: () => openCooking(r) }),
     ),
   ];
 }
@@ -556,7 +572,7 @@ function openCooking(recipe) {
   const stage = el('div', { className: 'stage' });
   stage.setAttribute('aria-live', 'polite');
   const prev = el('button', { className: 'back', textContent: 'Anterior', onclick: () => go(current - 1) });
-  const next = el('button', { className: 'yolk', onclick: () => (current === steps.length - 1 ? dialog.close() : go(current + 1)) });
+  const next = el('button', { className: 'primary', onclick: () => (current === steps.length - 1 ? dialog.close() : go(current + 1)) });
   const sound = canSpeak && iconButton('sound', 'Leer en voz alta', () => {
     voice = !voice;
     localStorage.setItem('voz', voice ? 'si' : 'no');
@@ -647,7 +663,7 @@ function showBar(page) {
     return link;
   };
   const add = iconButton('plus', 'Añadir receta', openAdd);
-  add.className = 'yolk';
+  add.className = 'primary';
   bar.replaceChildren(
     tab('home', 'Recetas', '#/', !page),
     add,

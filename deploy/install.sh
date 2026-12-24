@@ -19,7 +19,7 @@ esac
 
 echo "1/4 Preparando el sistema"
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates xz-utils >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates xz-utils python3 python3-venv >/dev/null
 id recetario >/dev/null 2>&1 || useradd --system --home-dir /var/lib/recetario --shell /usr/sbin/nologin recetario
 
 echo "2/4 Node.js $NODE_VERSION"
@@ -36,6 +36,8 @@ if [ "$("$NODE/bin/node" -v 2>/dev/null || true)" != "$NODE_VERSION" ]; then
 fi
 
 echo "3/4 Aplicación"
+[ -x /opt/recetario-ytdlp/bin/pip ] || python3 -m venv /opt/recetario-ytdlp
+/opt/recetario-ytdlp/bin/pip install -q --disable-pip-version-check --upgrade "yt-dlp[default]"
 # Se prepara aparte: si falla la descarga, la versión en marcha no se toca.
 rm -rf "$APP.new"
 mkdir -p "$APP.new"

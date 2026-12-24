@@ -1,7 +1,10 @@
 name: recetario
 services:
   recetario:
-    build: .
+    build:
+      context: .
+      args:
+        YTDLP_SEMANA: ${YTDLP_SEMANA:-}
     image: recetario
     restart: unless-stopped
     init: true

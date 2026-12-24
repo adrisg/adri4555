@@ -4,9 +4,10 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 
 ## Cómo funciona
 
-- **Enlaces:** si la web publica los datos de la receta, se leen directamente, sin IA.
-- **Resto de webs, textos y fotos:** los lee Claude Haiku 5.5.
-- **Instagram, TikTok y similares:** a menudo no dejan leer el enlace. Comparte una captura o el texto.
+- **Webs:** la IA (Claude Haiku 5.5) ordena la receta y resume los pasos. Si la IA falla y la web publica los datos de la receta, se guardan tal cual.
+- **Vídeos de YouTube, TikTok, Instagram y Facebook:** se leen la descripción, los subtítulos y los comentarios del autor, según lo que permita cada web. Instagram y Facebook a menudo exigen iniciar sesión: en ese caso, comparte capturas. Lo que solo se ve o se oye en un vídeo sin subtítulos no se puede leer.
+- **Textos y fotos:** los lee la IA.
+- **Volver a leer:** en cada receta que viene de un enlace, repite la lectura.
 - **Voz:** usa la del propio móvil. «Siguiente» lee el paso siguiente.
 
 ## Cuentas y recetarios
@@ -67,7 +68,7 @@ Pide la clave de IA, arranca la app y muestra la dirección interna y el código
 
 No abras el puerto 3000 en el router: solo debe llegar a él nginx.
 
-**Actualizar:** copia la versión nueva encima, sin borrar `.env`, y repite `bash instalar.sh`. Las recetas se conservan.
+**Actualizar:** `git pull` (o copia la versión nueva encima, sin borrar `.env`) y repite `bash instalar.sh`. Hazlo también si dejan de leerse los vídeos: actualiza la herramienta que los lee, `yt-dlp`. Las recetas se conservan.
 
 **Copias de seguridad:** las recetas están en el volumen de Docker `recetario_datos`. Una copia programada de la máquina en Proxmox lo incluye. `docker compose down` no las borra, pero `docker compose down -v` sí.
 

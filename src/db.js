@@ -125,6 +125,10 @@ export function openDb(path) {
       ).lastInsertRowid;
       return toRecipe(get(`${RECIPES} WHERE r.id = ?`, id));
     },
+    updateRecipe(id, recipe) {
+      const search = fold([recipe.title, ...recipe.ingredients].join('\n'));
+      run('UPDATE recipes SET data = ?, search = ? WHERE id = ?', JSON.stringify(recipe), search, id);
+    },
     copyRecipe(id, cookbookId, userId) {
       const { lastInsertRowid } = run(
         `INSERT INTO recipes (cookbook_id, added_by, source_url, data, search)

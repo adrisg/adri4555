@@ -1,0 +1,107 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+const HOSTS = ['youtube.com', 'youtu.be', 'tiktok.com', 'instagram.com', 'facebook.com', 'fb.watch'];
+
+export function isVideoUrl(address) {
+  const { protocol, hostname } = new URL(address);
+  return protocol === 'https:' && HOSTS.some((h) => hostname === h || hostname.endsWith(`.${h}`));
+}
+
+// Los códigos varían según la web: es, es-ES, spa-ES…
+const LANGUAGES = { spa: 'es', eng: 'en', cat: 'ca', glg: 'gl', eus: 'eu', fra: 'fr', fre: 'fr', ita: 'it', por: 'pt', deu: 'de', ger: 'de' };
+const base = (code) => {
+  const short = String(code ?? '').toLowerCase().split(/[-_]/)[0];
+  return LANGUAGES[short] ?? short;
+};
+
+// Mejor los subtítulos escritos por el autor que los automáticos, y mejor el idioma original que una traducción.
+export function chooseSubtitles(info) {
+  const manual = Object.keys(info.subtitles ?? {}).filter((k) => !/live_chat|danmaku|rechat/.test(k));
+  const automatic = Object.keys(info.automatic_captions ?? {});
+  const find = (keys, language) => language && (keys.find((k) => k === language) ?? keys.find((k) => base(k) === base(language)));
+  const original = automatic.find((k) => k.endsWith('-orig'));
+  const spoken = info.language ?? original?.replace(/-orig$/, '');
+  return (
+    find(manual, spoken) ?? original ?? find(automatic, info.language) ??
+    find(manual, 'es') ?? find(manual, 'en') ?? manual[0] ??
+    find(automatic, 'es') ?? find(automatic, 'en') ?? null
+  );
+}
+
+// Deja solo lo que se dice. Los subtítulos automáticos repiten cada línea al desplazarse.
+export function subtitlesToText(vtt) {
+  const lines = [];
+  for (const block of vtt.replace(/\r/g, '').split(/\n{2,}/)) {
+    const rows = block.split('\n');
+    const time = rows.findIndex((row) => row.includes('-->'));
+    if (time < 0) continue;
+    for (const row of rows.slice(time + 1)) {
+      const text = row.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim();
+      if (text && text !== lines.at(-1)) lines.push(text);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function authorComments(info) {
+  const author = info.uploader_id ?? info.channel_id;
+  return (info.comments ?? [])
+    .filter((c) => c.author_is_uploader || c.is_pinned || (author && c.author_id === author))
+    .map((c) => c.text?.trim())
+    .filter(Boolean);
+}
+
+// Lee la ficha de un vídeo sin descargarlo. Devuelve null si no se puede, para probar entonces con la página.
+export function createVideoReader(command = 'yt-dlp') {
+  const common = ['--ignore-config', '--no-plugin-dirs', '--no-cache-dir', '--no-playlist', '--js-runtimes', `node:${process.execPath}`,
+    '--ignore-no-formats-error', '--skip-download', '--socket-timeout', '15'];
+  const options = { maxBuffer: 64 * 1024 * 1024, killSignal: 'SIGKILL' };
+
+  return async function readVideo(url) {
+    const dir = await mkdtemp(join(tmpdir(), 'video-'));
+    try {
+      const { stdout } = await run(command, [
+        ...common, '--dump-single-json', '--write-comments',
+        '--extractor-args', 'youtube:max_comments=80,50,30,3;comment_sort=top',
+        '--', url,
+      ], { ...options, cwd: dir, timeout: 60_000 });
+      const info = JSON.parse(stdout);
+      if (!info || typeof info !== 'object') return null;
+
+      let subtitles = '';
+      const language = chooseSubtitles(info);
+      if (language) {
+        try {
+          await writeFile(join(dir, 'info.json'), stdout);
+          await run(command, [
+            ...common, '--load-info-json', 'info.json', '--write-subs', '--write-auto-subs',
+            '--sub-langs', language.replace(/[^\w-]/g, '\\$&'), '--sub-format', 'vtt', '--output', 'subs',
+          ], { ...options, cwd: dir, timeout: 25_000 });
+          const file = (await readdir(dir)).find((name) => name.startsWith('subs') && /\.(vtt|srt)$/.test(name));
+          if (file) subtitles = subtitlesToText(await readFile(join(dir, file), 'utf8'));
+        } catch (err) {
+          console.warn('No se pudieron leer los subtítulos:', reason(err));
+        }
+      }
+      return {
+        title: info.title ?? '',
+        description: info.description ?? '',
+        comments: authorComments(info),
+        subtitles,
+        image: /^https?:\/\//.test(info.thumbnail ?? '') ? info.thumbnail : null,
+      };
+    } catch (err) {
+      console.warn('No se pudo leer el vídeo:', reason(err));
+      return null;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+const reason = (err) => (err.killed ? 'tardó demasiado' : (err.stderr?.trim().split('\n').at(-1) || err.message)).slice(0, 300);

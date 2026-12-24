@@ -124,6 +124,7 @@ export function parsePage(html, pageUrl) {
     const servings = list(node.recipeYield).map(clean).sort((a, b) => b.length - a.length)[0] || null;
     recipe = {
       title,
+      summary: null,
       servings,
       prepMinutes: parseDuration(node.prepTime),
       cookMinutes: parseDuration(node.cookTime),

@@ -1,13 +1,24 @@
-FROM node:22-slim
+FROM node:22-slim AS node
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
+
+# Python hace falta para yt-dlp, que lee la descripción, los subtítulos y los comentarios de los vídeos.
+FROM python:3.13-slim
+# Cambia cada semana para que instalar.sh actualice yt-dlp: las webs de vídeo cambian a menudo.
+ARG YTDLP_SEMANA=
+RUN echo "yt-dlp $YTDLP_SEMANA" && pip install -q --no-cache-dir --root-user-action ignore "yt-dlp[default]"
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+WORKDIR /app
+COPY --from=node /app/node_modules ./node_modules
+COPY package.json ./
 COPY src ./src
 COPY public ./public
 COPY licenses ./licenses
 # La app no necesita permisos de administrador, solo escribir en /data.
-RUN mkdir /data && chown node:node /data
-USER node
+# El usuario 1000 es el mismo de las versiones anteriores: conserva el acceso a las recetas.
+RUN useradd --uid 1000 --create-home recetario && mkdir /data && chown recetario /data
+USER recetario
 ENV PORT=3000 DB_PATH=/data/recetas.db
 VOLUME /data
 EXPOSE 3000

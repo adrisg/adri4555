@@ -35,7 +35,7 @@ const ImportBody = z.object({
     .optional(),
 });
 
-export function createApp({ db, inviteCode, importRecipe }) {
+export function createApp({ db, inviteCode, importer }) {
   const auth = createAuth({ db, inviteCode });
 
   const cookieToken = (req) => /(?:^|;\s*)sesion=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
@@ -98,7 +98,7 @@ export function createApp({ db, inviteCode, importRecipe }) {
     ['POST', '/import', async ({ req, user }) => {
       const { cookbookId, ...shared } = await readBody(req, ImportBody, 'No se ha entendido lo compartido.');
       const cookbook = cookbookId === undefined ? db.personalCookbook(user.id) : requireCookbook(cookbookId, user);
-      return importRecipe(shared, { cookbookId: cookbook.id, userId: user.id });
+      return importer.importRecipe(shared, { cookbookId: cookbook.id, userId: user.id });
     }],
     ['GET', '/recipes/:id', ({ user, ids: [id] }) => {
       const recipe = requireRecipe(id, user);
@@ -112,6 +112,15 @@ export function createApp({ db, inviteCode, importRecipe }) {
         throw new UserError(409, `La receta ya está en «${cookbook.name}».`);
       }
       return db.copyRecipe(recipe.id, cookbook.id, user.id);
+    }],
+    ['POST', '/recipes/:id/reread', async ({ user, ids: [id] }) => {
+      const recipe = requireRecipe(id, user);
+      if (![recipe.addedById, recipe.cookbookOwnerId].includes(user.id)) {
+        throw new UserError(403, 'Solo puede cambiarla quien la añadió o quien creó el recetario.');
+      }
+      if (!recipe.sourceUrl) throw new UserError(400, 'Esta receta no viene de un enlace. Compártela otra vez.');
+      const fresh = await importer.readLink(recipe.sourceUrl);
+      db.updateRecipe(recipe.id, { ...fresh, image: fresh.image ?? recipe.image });
     }],
     ['DELETE', '/recipes/:id', ({ user, ids: [id] }) => {
       const recipe = requireRecipe(id, user);

@@ -8,6 +8,7 @@ User=recetario
 StateDirectory=recetario
 StateDirectoryMode=0700
 EnvironmentFile=/etc/recetario.env
+Environment=YTDLP_PATH=/opt/recetario-ytdlp/bin/yt-dlp
 WorkingDirectory=/opt/recetario
 ExecStart=/opt/recetario-node/bin/node src/index.js
 Restart=on-failure
