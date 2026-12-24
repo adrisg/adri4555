@@ -6,10 +6,13 @@ set -uo pipefail
 main() {
   cd "$(dirname "$(readlink -f "$0")")/.." || exit 1
   export GIT_TERMINAL_PROMPT=0
+  # La carpeta puede ser de otro usuario, como debian: git, que aquí corre como root, la rechazaría.
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=$PWD
   local install='' old
   [ -e actualizador/pedido/instalar ] && install=1
   rm -rf actualizador/pedido/instalar actualizador/pedido/comprobar
 
+  trap give_back EXIT
   if ! timeout 60 git fetch -q origin main; then
     state lista 'No se ha podido consultar GitHub.'
     return 1
@@ -37,6 +40,13 @@ main() {
     state lista 'La actualización ha fallado. Entra en el servidor y ejecuta: bash instalar.sh'
   fi
   return 1
+}
+
+# Lo que git ha creado como root vuelve a ser del dueño de la carpeta, para que pueda seguir usando git a mano.
+give_back() {
+  local owner
+  owner=$(stat -c %u:%g .)
+  [ "$owner" = 0:0 ] || find . \( -path ./actualizador -o -path ./.env \) -prune -o -exec chown -h "$owner" {} +
 }
 
 # Una línea por dato. Se escribe aparte y se cambia de golpe, para que la app no lea medio archivo.
