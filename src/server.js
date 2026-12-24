@@ -1,0 +1,204 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { createAuth, normalizeUsername } from './auth.js';
+import { UserError } from './errors.js';
+
+const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
+const FILES = new Set(readdirSync(PUBLIC));
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
+};
+const MAX_BODY = 20 * 1024 * 1024;
+
+const Credentials = z.object({ username: z.string().max(100), password: z.string().max(200) });
+const Signup = Credentials.extend({ code: z.string().max(200) });
+const NewCookbook = z.object({ name: z.string().trim().min(1).max(60) });
+const NewMember = z.object({ username: z.string().max(100) });
+const Copy = z.object({ cookbookId: z.int() });
+const ImportBody = z.object({
+  cookbookId: z.int().optional(),
+  title: z.string().optional(),
+  text: z.string().optional(),
+  url: z.string().optional(),
+  images: z
+    .array(z.object({ mediaType: z.enum(['image/jpeg', 'image/png', 'image/webp']), data: z.base64() }))
+    .max(5)
+    .optional(),
+});
+
+export function createApp({ db, inviteCode, importRecipe }) {
+  const auth = createAuth({ db, inviteCode });
+
+  const cookieToken = (req) => /(?:^|;\s*)sesion=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+  function setCookie(req, res, token, maxAge) {
+    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    res.setHeader('set-cookie', `sesion=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`);
+  }
+
+  function requireCookbook(id, user) {
+    const cookbook = db.cookbook(Number(id), user.id);
+    if (!cookbook) throw new UserError(404, 'No encuentro ese recetario.');
+    return cookbook;
+  }
+  function requireSharedOwner(id, user) {
+    const cookbook = requireCookbook(id, user);
+    if (cookbook.ownerId !== user.id) throw new UserError(403, 'Solo puede hacerlo quien creó el recetario.');
+    if (cookbook.personal) throw new UserError(400, 'Tu recetario personal es privado. Crea otro para compartir.');
+    return cookbook;
+  }
+  function requireRecipe(id, user) {
+    const recipe = db.recipe(Number(id), user.id);
+    if (!recipe) throw new UserError(404, 'No encuentro esa receta.');
+    return recipe;
+  }
+
+  const routes = [
+    ['GET', '/me', ({ user }) => ({ user, cookbooks: db.cookbooks(user.id) })],
+    ['POST', '/logout', ({ req, res }) => {
+      auth.logout(cookieToken(req));
+      setCookie(req, res, '', 0);
+    }],
+    ['POST', '/cookbooks', async ({ req, user }) => {
+      const { name } = await readBody(req, NewCookbook, 'Escribe un nombre de hasta 60 caracteres.');
+      return db.cookbook(db.createCookbook(name, user.id), user.id);
+    }],
+    ['GET', '/cookbooks/:id', ({ user, ids: [id] }) => {
+      const cookbook = requireCookbook(id, user);
+      return { ...cookbook, members: db.members(cookbook.id) };
+    }],
+    ['DELETE', '/cookbooks/:id', ({ user, ids: [id] }) => {
+      db.removeCookbook(requireSharedOwner(id, user).id);
+    }],
+    ['GET', '/cookbooks/:id/recipes', ({ user, ids: [id], query }) =>
+      db.recipes(requireCookbook(id, user).id, query.get('q') ?? '')],
+    ['POST', '/cookbooks/:id/members', async ({ req, user, ids: [id] }) => {
+      const { username } = await readBody(req, NewMember);
+      const cookbook = requireSharedOwner(id, user);
+      const other = db.findUser(normalizeUsername(username));
+      if (!other) throw new UserError(404, 'No hay ninguna cuenta con ese nombre.');
+      db.addMember(cookbook.id, other.id);
+    }],
+    // Quien creó el recetario puede quitar a cualquiera; el resto solo puede salirse.
+    ['DELETE', '/cookbooks/:id/members/:id', ({ user, ids: [id, memberId] }) => {
+      const cookbook = requireCookbook(id, user);
+      const target = Number(memberId);
+      if (target !== user.id) requireSharedOwner(id, user);
+      if (target === cookbook.ownerId) throw new UserError(400, 'Quien creó el recetario no puede salir de él.');
+      if (!db.removeMember(cookbook.id, target)) throw new UserError(404, 'Esa cuenta no está en el recetario.');
+    }],
+    ['POST', '/import', async ({ req, user }) => {
+      const { cookbookId, ...shared } = await readBody(req, ImportBody, 'No se ha entendido lo compartido.');
+      const cookbook = cookbookId === undefined ? db.personalCookbook(user.id) : requireCookbook(cookbookId, user);
+      return importRecipe(shared, { cookbookId: cookbook.id, userId: user.id });
+    }],
+    ['GET', '/recipes/:id', ({ user, ids: [id] }) => {
+      const recipe = requireRecipe(id, user);
+      return { ...recipe, canDelete: [recipe.addedById, recipe.cookbookOwnerId].includes(user.id) };
+    }],
+    ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
+      const { cookbookId } = await readBody(req, Copy);
+      const recipe = requireRecipe(id, user);
+      const cookbook = requireCookbook(cookbookId, user);
+      if (recipe.sourceUrl && db.findByUrl(cookbook.id, recipe.sourceUrl)) {
+        throw new UserError(409, `La receta ya está en «${cookbook.name}».`);
+      }
+      return db.copyRecipe(recipe.id, cookbook.id, user.id);
+    }],
+    ['DELETE', '/recipes/:id', ({ user, ids: [id] }) => {
+      const recipe = requireRecipe(id, user);
+      if (![recipe.addedById, recipe.cookbookOwnerId].includes(user.id)) {
+        throw new UserError(403, 'Solo puede borrarla quien la añadió o quien creó el recetario.');
+      }
+      db.removeRecipe(recipe.id);
+    }],
+  ].map(([method, path, run]) => ({
+    method,
+    pattern: new RegExp(`^/api${path.replaceAll(':id', '(\\d{1,15})')}$`),
+    run,
+  }));
+
+  async function handle(req, res) {
+    const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+    const route = `${req.method} ${pathname}`;
+
+    if (route === 'GET /salud') return json(res, 200, { ok: true });
+    // Normalmente lo atiende el service worker; aquí solo se llega si aún no está activo.
+    if (route === 'POST /compartir') {
+      req.resume();
+      res.writeHead(303, { location: '/?error=compartir' }).end();
+      return;
+    }
+    if (!pathname.startsWith('/api/')) return serveFile(req, res, pathname);
+
+    if (route === 'POST /api/login' || route === 'POST /api/signup') {
+      const token = route.endsWith('login')
+        ? await auth.login(await readBody(req, Credentials))
+        : await auth.signup(await readBody(req, Signup));
+      setCookie(req, res, token, auth.maxAge);
+      return json(res, 200, { ok: true });
+    }
+
+    const user = auth.user(cookieToken(req));
+    if (!user) throw new UserError(401, 'Entra con tu cuenta.');
+    for (const { method, pattern, run } of routes) {
+      const ids = method === req.method && pattern.exec(pathname)?.slice(1);
+      if (ids) return json(res, 200, (await run({ req, res, user, ids, query: searchParams })) ?? { ok: true });
+    }
+    throw new UserError(404, 'No encontrado.');
+  }
+
+  return createServer((req, res) => {
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('referrer-policy', 'no-referrer');
+    res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' https: data:; frame-ancestors 'none'");
+    handle(req, res).catch((err) => {
+      if (!(err instanceof UserError)) console.error(err);
+      if (res.headersSent) return res.destroy();
+      const known = err instanceof UserError;
+      json(res, known ? err.status : 500, { error: known ? err.message : 'Algo ha fallado en el servidor.' });
+    });
+  });
+}
+
+function json(res, status, body) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req, schema, message = 'Formato no válido.') {
+  // Exigir JSON impide que un formulario de otra web haga peticiones.
+  if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new UserError(415, 'Formato no válido.');
+  const max = schema === ImportBody ? MAX_BODY : 10_000;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > max) throw new UserError(413, 'Lo compartido ocupa demasiado.');
+    chunks.push(chunk);
+  }
+  let data;
+  try {
+    data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new UserError(400, message);
+  }
+  const body = schema.safeParse(data);
+  if (!body.success) throw new UserError(400, message);
+  return body.data;
+}
+
+async function serveFile(req, res, pathname) {
+  const name = pathname === '/' ? 'index.html' : pathname.slice(1);
+  if (!['GET', 'HEAD'].includes(req.method) || !FILES.has(name)) throw new UserError(404, 'No encontrado.');
+  const data = await readFile(join(PUBLIC, name));
+  res.writeHead(200, { 'content-type': TYPES[extname(name)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
+  res.end(req.method === 'HEAD' ? undefined : data);
+}

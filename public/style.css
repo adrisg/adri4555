@@ -1,0 +1,55 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f4f6f1, #141a16);
+  --card: light-dark(#ffffff, #1e2721);
+  --text: light-dark(#1d2620, #e8eee9);
+  --muted: light-dark(#5a685e, #a3b1a7);
+  --line: light-dark(#d9e0d8, #334038);
+  --accent: light-dark(#24523b, #8fd0ab);
+  --on-accent: light-dark(#ffffff, #10231a);
+  --now: light-dark(#fff0c2, #463a14);
+  --error: light-dark(#a3271b, #ffaba0);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1.0625rem/1.5 system-ui, sans-serif; }
+header, main, #status { max-width: 42rem; margin-inline: auto; padding-inline: 1rem; }
+header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding-block: 1rem .5rem; }
+header a:last-child { font-size: 1rem; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+header a:first-child { color: var(--accent); font-size: 1.25rem; font-weight: 700; text-decoration: none; }
+main { padding-bottom: 8rem; }
+h1 { font-size: 1.75rem; line-height: 1.2; margin: .75rem 0; text-wrap: balance; }
+h2 { font-size: 1.2rem; margin: 1.75rem 0 .5rem; }
+a { color: var(--accent); }
+button, input, textarea, select { font: inherit; min-height: 3rem; border-radius: .6rem; }
+select { flex: 1; min-width: 0; }
+input, textarea, select { width: 100%; padding: .6rem .8rem; border: 1px solid var(--line); background: var(--card); color: inherit; }
+button { padding: .5rem 1.1rem; border: 0; background: var(--accent); color: var(--on-accent); font-weight: 600; cursor: pointer; }
+.books { display: flex; gap: .5rem; overflow-x: auto; padding-block: .25rem .75rem; }
+.books a { flex: none; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .6rem 1rem; border: 1px solid var(--line); border-radius: 2rem; text-decoration: none; }
+.books a[aria-current] { background: var(--accent); color: var(--on-accent); }
+.people { list-style: none; padding: 0; }
+.people li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 3.6rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+button.plain { background: none; color: var(--accent); border: 1px solid var(--line); }
+button.danger { color: var(--error); }
+button:disabled { opacity: .5; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+form { display: grid; gap: .75rem; margin-block: 1rem; }
+.muted { color: var(--muted); }
+#status { width: calc(100% - 2rem); margin-block: .5rem; padding-block: .75rem; border-radius: .6rem; background: var(--card); border: 1px solid var(--line); }
+#status .row { margin-top: .5rem; }
+#status.error { color: var(--error); }
+.row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.recipes { list-style: none; margin: 1rem 0; padding: 0; }
+.recipes a { display: flex; gap: .9rem; align-items: center; padding: .7rem 0; color: inherit; text-decoration: none; border-bottom: 1px solid var(--line); }
+.recipes img { width: 4rem; height: 4rem; border-radius: .5rem; object-fit: cover; flex: none; }
+.recipes strong { display: block; line-height: 1.3; }
+.hero { width: 100%; max-height: 16rem; object-fit: cover; border-radius: .8rem; }
+.ingredients { list-style: none; padding: 0; margin: 0; }
+.ingredients label { display: flex; gap: .7rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+.ingredients input { width: 1.3rem; height: 1.3rem; min-height: 0; margin: .15rem 0 0; flex: none; accent-color: var(--accent); }
+.ingredients :checked + span { color: var(--muted); text-decoration: line-through; }
+.steps { padding-left: 1.6rem; }
+.steps li { padding: .6rem .5rem; border-radius: .5rem; scroll-margin: 6rem; white-space: pre-line; }
+.steps li.now { background: var(--now); }
+.player { position: fixed; inset: auto 0 0; display: flex; justify-content: center; gap: .6rem; padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); }

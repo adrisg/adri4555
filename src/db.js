@@ -1,0 +1,139 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+export function openDb(path) {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      password TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cookbooks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      owner_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+      personal INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS members (
+      cookbook_id INTEGER NOT NULL REFERENCES cookbooks ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+      PRIMARY KEY (cookbook_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS recipes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cookbook_id INTEGER NOT NULL REFERENCES cookbooks ON DELETE CASCADE,
+      added_by INTEGER REFERENCES users ON DELETE SET NULL,
+      source_url TEXT,
+      data TEXT NOT NULL,
+      search TEXT NOT NULL,
+      UNIQUE (cookbook_id, source_url)
+    );
+  `);
+
+  const get = (sql, ...args) => db.prepare(sql).get(...args);
+  const all = (sql, ...args) => db.prepare(sql).all(...args);
+  const run = (sql, ...args) => db.prepare(sql).run(...args);
+  function transaction(work) {
+    db.exec('BEGIN');
+    try {
+      const result = work();
+      db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  const RECIPES = `SELECT r.*, u.username AS added_by_name, c.name AS cookbook_name, c.owner_id
+    FROM recipes r JOIN cookbooks c ON c.id = r.cookbook_id LEFT JOIN users u ON u.id = r.added_by`;
+  const toRecipe = (row) =>
+    row && {
+      ...JSON.parse(row.data),
+      id: row.id,
+      sourceUrl: row.source_url,
+      cookbookId: row.cookbook_id,
+      cookbookName: row.cookbook_name,
+      addedBy: row.added_by_name,
+      addedById: row.added_by,
+      cookbookOwnerId: row.owner_id,
+    };
+  const COOKBOOKS = `SELECT c.id, c.name, c.owner_id AS ownerId, c.personal, o.username AS owner,
+      (SELECT count(*) FROM members WHERE cookbook_id = c.id) AS memberCount
+    FROM cookbooks c JOIN users o ON o.id = c.owner_id JOIN members m ON m.cookbook_id = c.id AND m.user_id = ?`;
+  const toCookbook = (row) => row && { ...row, personal: Boolean(row.personal) };
+
+  function createCookbook(name, ownerId, personal = 0) {
+    const id = run('INSERT INTO cookbooks (name, owner_id, personal) VALUES (?, ?, ?)', name, ownerId, personal).lastInsertRowid;
+    run('INSERT INTO members VALUES (?, ?)', id, ownerId);
+    return id;
+  }
+
+  const api = {
+    // Cuentas
+    findUser: (username) => get('SELECT * FROM users WHERE username = ?', username),
+    createUser: (username, password) =>
+      transaction(() => {
+        const id = run('INSERT INTO users (username, password) VALUES (?, ?)', username, password).lastInsertRowid;
+        createCookbook('Mis recetas', id, 1);
+        return id;
+      }),
+    addSession(tokenHash, userId, expiresAt) {
+      run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
+      run('INSERT INTO sessions VALUES (?, ?, ?)', tokenHash, userId, expiresAt);
+    },
+    sessionUser: (tokenHash) =>
+      get('SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE token_hash = ? AND expires_at > ?', tokenHash, Date.now()),
+    removeSession: (tokenHash) => run('DELETE FROM sessions WHERE token_hash = ?', tokenHash),
+
+    // Recetarios: toda lectura pasa por la cuenta, así que solo se ven aquellos a los que pertenece.
+    cookbooks: (userId) => all(`${COOKBOOKS} ORDER BY c.personal DESC, c.name`, userId).map(toCookbook),
+    cookbook: (id, userId) => toCookbook(get(`${COOKBOOKS} WHERE c.id = ?`, userId, id)),
+    personalCookbook: (userId) => toCookbook(get(`${COOKBOOKS} WHERE c.personal = 1`, userId)),
+    createCookbook: (name, ownerId) => transaction(() => createCookbook(name, ownerId)),
+    removeCookbook: (id) => run('DELETE FROM cookbooks WHERE id = ?', id),
+    members: (id) => all('SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id WHERE cookbook_id = ? ORDER BY u.username', id),
+    addMember: (id, userId) => run('INSERT OR IGNORE INTO members VALUES (?, ?)', id, userId),
+    removeMember: (id, userId) => run('DELETE FROM members WHERE cookbook_id = ? AND user_id = ?', id, userId).changes > 0,
+
+    // Recetas: la búsqueda no distingue tildes ni mayúsculas y exige todas las palabras.
+    recipes(cookbookId, query = '') {
+      const words = fold(query).split(/\s+/).filter(Boolean);
+      const where = words.map(() => ' AND instr(r.search, ?) > 0').join('');
+      return all(`${RECIPES} WHERE r.cookbook_id = ?${where} ORDER BY r.id DESC`, cookbookId, ...words).map(toRecipe);
+    },
+    recipe: (id, userId) =>
+      toRecipe(get(`${RECIPES} JOIN members m ON m.cookbook_id = r.cookbook_id AND m.user_id = ? WHERE r.id = ?`, userId, id)),
+    findByUrl: (cookbookId, url) => toRecipe(get(`${RECIPES} WHERE r.cookbook_id = ? AND r.source_url = ?`, cookbookId, url)),
+    addRecipe(recipe, { cookbookId, userId, sourceUrl = null }) {
+      const search = fold([recipe.title, ...recipe.ingredients].join('\n'));
+      const id = run(
+        'INSERT INTO recipes (cookbook_id, added_by, source_url, data, search) VALUES (?, ?, ?, ?, ?)',
+        cookbookId, userId, sourceUrl, JSON.stringify(recipe), search,
+      ).lastInsertRowid;
+      return toRecipe(get(`${RECIPES} WHERE r.id = ?`, id));
+    },
+    copyRecipe(id, cookbookId, userId) {
+      const { lastInsertRowid } = run(
+        `INSERT INTO recipes (cookbook_id, added_by, source_url, data, search)
+         SELECT ?, ?, source_url, data, search FROM recipes WHERE id = ?`,
+        cookbookId, userId, id,
+      );
+      return toRecipe(get(`${RECIPES} WHERE r.id = ?`, lastInsertRowid));
+    },
+    removeRecipe: (id) => run('DELETE FROM recipes WHERE id = ?', id),
+    close: () => db.close(),
+  };
+  return api;
+}
