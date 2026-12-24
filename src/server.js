@@ -196,8 +196,8 @@ export function createApp({ db, inviteCode, adminCode, queue }) {
     }],
     ['PUT', '/recipes/:id', async ({ req, user, ids: [id] }) => {
       const edited = await readBody(req, EditedRecipe, 'Revisa la receta: hace falta un nombre, y hay algún dato no válido o demasiado largo.');
-      const { language, image = null, sources } = requireEditable(id, user);
-      db.updateRecipe(Number(id), { ...edited, language, image, sources, edited: true });
+      const { language, image = null, sources, audio } = requireEditable(id, user);
+      db.updateRecipe(Number(id), { ...edited, language, image, sources, audio, edited: true });
     }],
     ['POST', '/recipes/:id/reread', async ({ user, ids: [id] }) => {
       const recipe = requireEditable(id, user);

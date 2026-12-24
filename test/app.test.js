@@ -102,7 +102,7 @@ test('importación: web, IA, duplicados y alternativas', async () => {
     if (url.includes('bloqueada')) throw new UserError(422, 'no');
     return { url, html: url.includes('ld') ? ld(TORTILLA) : '<body>Texto de receta</body>' };
   };
-  const video = { title: 'Gazpacho fácil', description: '1 kg de tomates', comments: ['Olvidé decir: sin pan'], subtitles: '', transcript: 'le pongo comino', frames: [{ mediaType: 'image/jpeg', data: 'AAAA' }], image: null };
+  const video = { title: 'Gazpacho fácil', description: '1 kg de tomates', comments: ['Olvidé decir: sin pan'], subtitles: '', transcript: 'le pongo comino', audio: 'ok', frames: [{ mediaType: 'image/jpeg', data: 'AAAA' }], image: null };
   const readVideo = async (url) => (url.includes('privado') ? null : video);
   const { importRecipe } = createImporter({ db, extract, fetchPage, readVideo });
   const run = (shared) => importRecipe(shared, { userId, cookbookId });

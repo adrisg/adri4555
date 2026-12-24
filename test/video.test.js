@@ -41,7 +41,7 @@ else console.log(${JSON.stringify(JSON.stringify(info))});
   try {
     const read = createVideoReader({ command: fake });
     assert.deepEqual(await read('https://youtu.be/a'), {
-      title: 'Tortilla', description: '2 huevos', comments: ['Añadid sal', 'Fuego medio'], subtitles: 'bate los huevos', transcript: '', audioFailed: false, frames: [], image: 'https://i.example/t.jpg',
+      title: 'Tortilla', description: '2 huevos', comments: ['Añadid sal', 'Fuego medio'], subtitles: 'bate los huevos', transcript: '', audio: null, frames: [], image: 'https://i.example/t.jpg',
     });
     assert.equal(await read('https://youtu.be/privado'), null);
     assert.equal(await createVideoReader({ command: join(dir, 'no-existe') })('https://youtu.be/a'), null);

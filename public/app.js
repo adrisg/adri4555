@@ -695,6 +695,14 @@ function ingredientList(ingredients) {
   ];
 }
 
+// Por qué no se ha usado el audio de un vídeo, o no entero.
+const AUDIO = {
+  'sin voz': ' En el audio del vídeo no se ha oído a nadie hablar.',
+  incompleto: ' El audio no se ha podido escuchar entero.',
+  memoria: ' No se ha escuchado el audio: al servidor le falta memoria.',
+  fallo: ' No se ha podido escuchar el audio del vídeo.',
+};
+
 async function recipeScreen(id) {
   const r = await api(`/recipes/${id}`);
   const facts = [
@@ -737,7 +745,7 @@ async function recipeScreen(id) {
           r.notes && el('p', { textContent: r.notes }),
         ),
       ),
-      r.sources?.length > 0 && el('p', { className: 'muted', textContent: `Leída de: ${r.sources.join(', ')}.${r.audioFailed ? ' No se ha podido escuchar el audio del vídeo.' : ''}` }),
+      r.sources?.length > 0 && el('p', { className: 'muted', textContent: `Leída de: ${r.sources.join(', ')}.${AUDIO[r.audio] ?? ''}` }),
       el('div', { className: 'manage' },
         r.canEdit && el('a', { className: 'button quiet', href: `#/receta/${id}/editar`, textContent: 'Editar' }),
         r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),

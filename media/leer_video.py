@@ -1,7 +1,8 @@
 """Saca de un vídeo fotogramas distintos y, si se pide, la transcripción de lo que se dice.
 
 Uso: leer_video.py VIDEO CARPETA_MODELO|- [IDIOMA]
-Escribe fotograma-NN.jpg en la carpeta actual y un JSON con la transcripción por la salida.
+Escribe fotograma-NN.jpg en la carpeta actual y, por la salida, un JSON por línea: cada frase en
+cuanto se oye ("say") y al final cómo ha ido el audio ("audio": "ok", "memoria" o "fallo").
 """
 import json
 import sys
@@ -61,10 +62,14 @@ def free_mb():
     return 0
 
 
+def say(**data):
+    print(json.dumps(data), flush=True)
+
+
 def transcribe(path, model_dir, language):
     with av.open(path) as video:
         if not video.streams.audio:
-            return ""
+            return
     if free_mb() < MIN_FREE_MB:
         raise MemoryError(f"solo hay {free_mb()} MB libres para transcribir y hacen falta {MIN_FREE_MB}")
     from faster_whisper import WhisperModel, decode_audio
@@ -81,7 +86,10 @@ def transcribe(path, model_dir, language):
         if language == "es"
         else None,
     )
-    return "\n".join(s.text.strip() for s in segments if s.no_speech_prob < 0.8)
+    # Frase a frase: si se agota el tiempo, lo ya oído se aprovecha.
+    for segment in segments:
+        if segment.no_speech_prob < 0.8:
+            say(say=segment.text.strip())
 
 
 def main():
@@ -94,12 +102,14 @@ def main():
             save_jpeg(frame, f"fotograma-{count:02}.jpg")
     except Exception as error:
         print(f"fotogramas: {error}", file=sys.stderr)
-    print(json.dumps({"frames": count}), flush=True)
+    say(frames=count)
     if model_dir != "-":
         try:
-            print(json.dumps({"transcript": transcribe(path, model_dir, language)}), flush=True)
+            transcribe(path, model_dir, language)
+            say(audio="ok")
         except Exception as error:
             print(f"audio: {error}", file=sys.stderr)
+            say(audio="memoria" if isinstance(error, MemoryError) else "fallo")
 
 
 main()

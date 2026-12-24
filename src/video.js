@@ -75,28 +75,35 @@ export function createVideoReader({ command = 'yt-dlp', python, whisperDir } = {
     '--ignore-no-formats-error', '--skip-download', '--socket-timeout', '15'];
   const options = { maxBuffer: 64 * 1024 * 1024, killSignal: 'SIGKILL' };
 
+  // audio dice cómo ha ido la escucha: ok, sin voz, incompleto, memoria o fallo; null si no hacía falta.
   async function watch(dir, language, needsAudio) {
+    const failed = { frames: [], transcript: '', audio: needsAudio ? 'fallo' : null };
     try {
       await run(command, [
         ...common.filter((o) => o !== '--skip-download' && o !== '--ignore-no-formats-error'),
         '--load-info-json', 'info.json', '--format', 'b[height<=960]/b/ba/bv*', '--max-filesize', '150M', '--output', 'video.%(ext)s',
       ], { ...options, cwd: dir, timeout: 45_000 });
       const file = (await readdir(dir)).find((name) => /^video\.(?!.*part$)/.test(name));
-      if (!file) return { frames: [], transcript: '', audioFailed: needsAudio };
+      if (!file) return failed;
       const args = [MEDIA_SCRIPT, file, needsAudio && whisperDir ? whisperDir : '-', ...(language ? [language] : [])];
-      // Si se agota el tiempo al transcribir, los fotogramas ya guardados se aprovechan.
-      const { stdout, stderr } = await oneAtATime(() => run(python, args, { ...options, cwd: dir, timeout: 100_000 }))
+      // Si se agota el tiempo al transcribir, se aprovecha lo que ya se haya visto y oído.
+      const { stdout, stderr } = await oneAtATime(() => run(python, args, { ...options, cwd: dir, timeout: 300_000 }))
         .catch((err) => ({ stdout: err.stdout ?? '', stderr: err.stderr || reason(err) }));
       if (stderr.trim()) console.warn('Lectura parcial del vídeo:', stderr.trim().split('\n').at(-1));
-      const heard = Object.assign({}, ...stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
-      const transcript = heard.transcript ?? '';
-      const audioFailed = Boolean(needsAudio && whisperDir) && heard.transcript === undefined;
+      // Solo líneas acabadas: la última puede haberse cortado a medias.
+      const lines = stdout.split('\n').slice(0, -1).filter(Boolean).map((line) => JSON.parse(line));
+      const transcript = lines.map((line) => line.say).filter(Boolean).join('\n');
+      let audio = null;
+      if (needsAudio && whisperDir) {
+        audio = lines.find((line) => line.audio)?.audio ?? (transcript ? 'incompleto' : 'fallo');
+        if (audio === 'ok' && !transcript) audio = 'sin voz';
+      }
       const names = (await readdir(dir)).filter((name) => /^fotograma-\d+\.jpg$/.test(name)).sort();
       const frames = await Promise.all(names.map(async (name) => ({ mediaType: 'image/jpeg', data: (await readFile(join(dir, name))).toString('base64') })));
-      return { frames: frames.filter((f) => f.data), transcript, audioFailed };
+      return { frames: frames.filter((f) => f.data), transcript, audio };
     } catch (err) {
       console.warn('No se pudo ver el vídeo:', reason(err));
-      return { frames: [], transcript: '', audioFailed: needsAudio };
+      return failed;
     }
   }
 
@@ -131,7 +138,7 @@ export function createVideoReader({ command = 'yt-dlp', python, whisperDir } = {
       }
       const short = !(info.duration > MAX_WATCH_SECONDS) && !info.is_live;
       const spoken = base(info.language);
-      const { frames, transcript, audioFailed = false } = python && short
+      const { frames, transcript, audio = null } = python && short
         ? await watch(dir, /^[a-z]{2}$/.test(spoken) ? spoken : null, !subtitles)
         : { frames: [], transcript: '' };
       return {
@@ -140,7 +147,7 @@ export function createVideoReader({ command = 'yt-dlp', python, whisperDir } = {
         comments: authorComments(info),
         subtitles,
         transcript,
-        audioFailed,
+        audio,
         frames,
         image,
       };
