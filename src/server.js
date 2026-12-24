@@ -45,6 +45,12 @@ const EditedRecipe = z.object({
   utensils: z.array(z.enum(UTENSILS)).max(UTENSILS.length),
   notes: Optional(10_000),
 });
+const Day = z.iso.date();
+const EditedCalendar = z.object({
+  name: Text(60).min(1),
+  meals: z.array(z.object({ id: z.number().int().optional(), name: Text(30).min(1) })).min(1).max(10),
+});
+const NewEntry = z.object({ day: Day, mealId: z.number().int(), recipeId: z.number().int().optional(), title: Text(200).optional() });
 const Copy = z.object({ cookbookId: z.int() });
 const ImportBody = z.object({
   cookbookId: z.int().optional(),
@@ -91,11 +97,23 @@ export function createApp({ db, queue, updates = createUpdates() }) {
   const publicJob = ({ id, cookbookId, recipeId, title, image, status, error }) => ({ id, cookbookId, recipeId, title, image, status, error });
 
   // En un recetario compartido, cada receta la cambia quien la añadió o quien creó el recetario.
-  const canEdit = (recipe, user) => [recipe.addedById, recipe.cookbookOwnerId].includes(user.id);
+  const inCookbooks = (recipe, user) => Boolean(db.cookbook(recipe.cookbookId, user.id));
+  const canEdit = (recipe, user) => inCookbooks(recipe, user) && [recipe.addedById, recipe.cookbookOwnerId].includes(user.id);
   function requireEditable(id, user) {
     const recipe = requireRecipe(id, user);
     if (!canEdit(recipe, user)) throw new UserError(403, 'Solo puede cambiarla quien la añadió o quien creó el recetario.');
     return recipe;
+  }
+
+  function requireCalendar(id, user) {
+    const calendar = db.calendar(Number(id), user.id);
+    if (!calendar) throw new UserError(404, 'No encuentro ese calendario.');
+    return calendar;
+  }
+  function requireCalendarOwner(id, user) {
+    const calendar = requireCalendar(id, user);
+    if (calendar.ownerId !== user.id) throw new UserError(403, 'Solo puede hacerlo quien creó el calendario.');
+    return calendar;
   }
 
   function requireAdmin(user) {
@@ -180,6 +198,55 @@ export function createApp({ db, queue, updates = createUpdates() }) {
       if (target === cookbook.ownerId) throw new UserError(400, 'Quien creó el recetario no puede salir de él.');
       if (!db.removeMember(cookbook.id, target)) throw new UserError(404, 'Esa cuenta no está en el recetario.');
     }],
+    ['GET', '/calendars', ({ user }) => db.calendars(user.id)],
+    ['POST', '/calendars', async ({ req, user }) => {
+      const { name } = await readBody(req, NewCookbook, 'Escribe un nombre de hasta 60 caracteres.');
+      return db.calendar(db.createCalendar(name, user.id), user.id);
+    }],
+    ['GET', '/calendars/:id', ({ user, ids: [id], query }) => {
+      const calendar = requireCalendar(id, user);
+      const [from, to] = ['from', 'to'].map((name) => Day.safeParse(query.get(name)).data);
+      return { ...calendar, members: db.calendarMembers(calendar.id), entries: from && to ? db.entries(calendar.id, from, to) : [] };
+    }],
+    ['PUT', '/calendars/:id', async ({ req, user, ids: [id] }) => {
+      const { name, meals } = await readBody(req, EditedCalendar, 'Pon un nombre al calendario y a cada comida. Puede haber de 1 a 10 comidas.');
+      const calendar = requireCalendarOwner(id, user);
+      const ids = meals.map((m) => m.id).filter((mealId) => mealId !== undefined);
+      if (new Set(ids).size !== ids.length || ids.some((mealId) => !calendar.meals.some((m) => m.id === mealId))) {
+        throw new UserError(400, 'Las comidas han cambiado. Vuelve a abrir los ajustes.');
+      }
+      db.updateCalendar(calendar.id, name, meals);
+    }],
+    ['DELETE', '/calendars/:id', ({ user, ids: [id] }) => {
+      db.removeCalendar(requireCalendarOwner(id, user).id);
+    }],
+    ['POST', '/calendars/:id/members', async ({ req, user, ids: [id] }) => {
+      const { username } = await readBody(req, NewMember);
+      const calendar = requireCalendarOwner(id, user);
+      const other = db.findUser(normalizeUsername(username));
+      if (!other) throw new UserError(404, 'No hay ninguna cuenta con ese nombre.');
+      db.addCalendarMember(calendar.id, other.id);
+    }],
+    ['DELETE', '/calendars/:id/members/:id', ({ user, ids: [id, memberId] }) => {
+      const calendar = requireCalendar(id, user);
+      const target = Number(memberId);
+      if (target !== user.id) requireCalendarOwner(id, user);
+      if (target === calendar.ownerId) throw new UserError(400, 'Quien creó el calendario no puede salir de él.');
+      if (!db.removeCalendarMember(calendar.id, target)) throw new UserError(404, 'Esa cuenta no está en el calendario.');
+    }],
+    ['POST', '/calendars/:id/entries', async ({ req, user, ids: [id] }) => {
+      const { day, mealId, recipeId, title } = await readBody(req, NewEntry);
+      const calendar = requireCalendar(id, user);
+      if (!calendar.meals.some((m) => m.id === mealId)) throw new UserError(400, 'Esa comida ya no existe. Vuelve a abrir el calendario.');
+      // Solo recetas de los recetarios propios: lo visto en un calendario no se puede volver a compartir en otro.
+      const recipe = recipeId === undefined ? null : requireRecipe(recipeId, user);
+      if (recipe && !inCookbooks(recipe, user)) throw new UserError(403, 'Copia antes la receta a uno de tus recetarios.');
+      if (!recipe && !title) throw new UserError(400, 'Elige una receta o escribe algo.');
+      return { id: db.addEntry({ calendarId: calendar.id, day, mealId, recipeId: recipe?.id, title: recipe?.title ?? title, userId: user.id }) };
+    }],
+    ['DELETE', '/calendars/:id/entries/:id', ({ user, ids: [id, entryId] }) => {
+      if (!db.removeEntry(requireCalendar(id, user).id, Number(entryId))) throw new UserError(404, 'Ya no estaba en el calendario.');
+    }],
     ['POST', '/import', async ({ req, user }) => {
       const { cookbookId, ...shared } = await readBody(req, ImportBody, 'No se ha entendido lo compartido.');
       const cookbook = cookbookId === undefined ? db.personalCookbook(user.id) : requireCookbook(cookbookId, user);
@@ -215,7 +282,9 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     ['GET', '/recipes', ({ user }) => db.allRecipes(user.id)],
     ['GET', '/recipes/:id', ({ user, ids: [id] }) => {
       const recipe = requireRecipe(id, user);
-      return { ...recipe, canEdit: canEdit(recipe, user) };
+      // Vista desde un calendario, no se dice en qué recetario ajeno está.
+      const hidden = !inCookbooks(recipe, user) && { cookbookId: null, cookbookName: null, cookbookOwnerId: null };
+      return { ...recipe, ...hidden, canEdit: canEdit(recipe, user) };
     }],
     ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
       const { cookbookId } = await readBody(req, Copy);

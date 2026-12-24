@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { CALENDAR_TABLES, createCalendars } from './calendars.js';
 import { detectUtensils, fold } from './utensils.js';
 
 // Texto por el que se busca una receta.
@@ -63,6 +64,8 @@ export function openDb(path) {
     );
   `);
 
+  db.exec(CALENDAR_TABLES);
+
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -117,6 +120,8 @@ export function openDb(path) {
   }
 
   const api = {
+    ...createCalendars({ get, all, run, transaction }),
+
     // Cuentas
     findUser: (username) => get('SELECT * FROM users WHERE username = ?', username),
     createUser: (username, password, isAdmin = false) =>
@@ -164,7 +169,12 @@ export function openDb(path) {
     removeCookbook: (id) => run('DELETE FROM cookbooks WHERE id = ?', id),
     members: (id) => all('SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id WHERE cookbook_id = ? ORDER BY u.username', id),
     addMember: (id, userId) => run('INSERT OR IGNORE INTO members VALUES (?, ?)', id, userId),
-    removeMember: (id, userId) => run('DELETE FROM members WHERE cookbook_id = ? AND user_id = ?', id, userId).changes > 0,
+    // Quien sale del recetario tampoco puede seguir enseñando sus recetas en un calendario.
+    removeMember: (id, userId) =>
+      transaction(() => {
+        run('UPDATE entries SET recipe_id = NULL WHERE added_by = ? AND recipe_id IN (SELECT id FROM recipes WHERE cookbook_id = ?)', userId, id);
+        return run('DELETE FROM members WHERE cookbook_id = ? AND user_id = ?', id, userId).changes > 0;
+      }),
 
     // Recetas: la búsqueda no distingue tildes ni mayúsculas y exige todas las palabras.
     recipes(cookbookId, query = '') {
@@ -174,8 +184,14 @@ export function openDb(path) {
     },
     allRecipes: (userId) =>
       all(`${RECIPES} JOIN members m ON m.cookbook_id = r.cookbook_id AND m.user_id = ? ORDER BY r.id DESC`, userId).map(toRecipe),
+    // Se puede leer si está en uno de sus recetarios o puesta en uno de sus calendarios.
     recipe: (id, userId) =>
-      toRecipe(get(`${RECIPES} JOIN members m ON m.cookbook_id = r.cookbook_id AND m.user_id = ? WHERE r.id = ?`, userId, id)),
+      toRecipe(get(
+        `${RECIPES} WHERE r.id = ? AND (
+          EXISTS (SELECT 1 FROM members WHERE cookbook_id = r.cookbook_id AND user_id = ?)
+          OR EXISTS (SELECT 1 FROM entries e JOIN calendar_members m ON m.calendar_id = e.calendar_id WHERE e.recipe_id = r.id AND m.user_id = ?))`,
+        id, userId, userId,
+      )),
     findByUrl: (cookbookId, url) => toRecipe(get(`${RECIPES} WHERE r.cookbook_id = ? AND r.source_url = ?`, cookbookId, url)),
     addRecipe(recipe, { cookbookId, userId, sourceUrl = null }) {
       const id = run(

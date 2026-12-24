@@ -485,3 +485,66 @@ test('actualizar desde la app', async () => {
   assert.equal((await plain('GET', '/update')).status, 403);
   assert.equal((await plain('POST', '/update', { action: 'install' })).status, 403);
 });
+
+test('calendarios: comidas, permisos y acceso a las recetas', async () => {
+  const [ana, luis, otro] = await Promise.all(['cal-ana', 'cal-luis', 'cal-otro'].map(newAccount));
+  const idOf = async (user) => (await user('GET', '/me')).body.user.id;
+  const luisId = await idOf(luis);
+  assert.equal((await ana('POST', '/calendars', { name: ' ' })).status, 400);
+  const casa = (await ana('POST', '/calendars', { name: 'Casa' })).body;
+  assert.deepEqual(casa.meals.map((m) => m.name), ['Comida', 'Cena']);
+  const path = `/calendars/${casa.id}`;
+  const [comida, cena] = casa.meals;
+  const day = '2026-12-24';
+  const week = `${path}?from=2026-12-21&to=2026-12-27`;
+
+  const recipe = await add(ana, { text: 'Gazpacho' });
+  const entry = { day, mealId: comida.id, recipeId: recipe.id };
+  for (const [method, url, body] of [['GET', path], ['PUT', path, { name: 'x', meals: [{ name: 'y' }] }], ['DELETE', path], ['POST', `${path}/entries`, entry], ['POST', `${path}/members`, { username: 'cal-otro' }]]) {
+    assert.equal((await otro(method, url, body)).status, 404, `${method} ${url}`);
+  }
+  assert.equal((await luis('GET', `/recipes/${recipe.id}`)).status, 404);
+  await ana('POST', `${path}/members`, { username: '@Cal-Luis' });
+  assert.equal((await luis('GET', `/recipes/${recipe.id}`)).status, 404, 'aún no está en el calendario');
+  assert.equal((await ana('POST', `${path}/entries`, entry)).status, 200);
+  assert.equal((await luis('POST', `${path}/entries`, { ...entry, recipeId: undefined, mealId: cena.id, title: 'Sobras' })).status, 200);
+
+  // Verla en el calendario permite leerla y copiarla, pero no cambiarla ni pasarla a otro calendario.
+  const seen = (await luis('GET', `/recipes/${recipe.id}`)).body;
+  assert.deepEqual([seen.title, seen.canEdit, seen.cookbookName], ['Gazpacho', false, null]);
+  assert.equal((await luis('DELETE', `/recipes/${recipe.id}`)).status, 403);
+  assert.equal((await otro('GET', `/recipes/${recipe.id}`)).status, 404);
+  const mio = (await luis('POST', '/calendars', { name: 'Mío' })).body;
+  assert.equal((await luis('POST', `/calendars/${mio.id}/entries`, { ...entry, mealId: mio.meals[0].id })).status, 403);
+  assert.equal((await luis('POST', `/recipes/${recipe.id}/copy`, { cookbookId: (await luis('GET', '/me')).body.cookbooks[0].id })).status, 200);
+
+  for (const bad of [{ day: '2026-02-30' }, { mealId: mio.meals[0].id }, { recipeId: undefined }, { recipeId: undefined, title: ' ' }]) {
+    assert.equal((await ana('POST', `${path}/entries`, { ...entry, ...bad })).status, 400, JSON.stringify(bad));
+  }
+
+  // Cambiar nombre y orden conserva lo planificado; quitar una comida, lo borra.
+  assert.equal((await luis('PUT', path, { name: 'x', meals: casa.meals })).status, 403);
+  assert.equal((await ana('PUT', path, { name: 'Casa', meals: [{ id: mio.meals[0].id, name: 'x' }] })).status, 400);
+  await ana('PUT', path, { name: 'Hogar', meals: [{ name: 'Desayuno' }, { id: cena.id, name: 'Cenita' }, { id: comida.id, name: 'Comida' }] });
+  let now = (await ana('GET', week)).body;
+  assert.deepEqual([now.name, now.meals.map((m) => m.name)], ['Hogar', ['Desayuno', 'Cenita', 'Comida']]);
+  assert.deepEqual(now.entries.map((e) => [e.title, e.mealId, e.addedBy]), [['Gazpacho', comida.id, 'cal-ana'], ['Sobras', cena.id, 'cal-luis']]);
+  await ana('PUT', path, { name: 'Hogar', meals: [{ id: comida.id, name: 'Comida' }] });
+  now = (await ana('GET', week)).body;
+  assert.deepEqual(now.entries.map((e) => e.title), ['Gazpacho']);
+  assert.equal((await luis('DELETE', `/calendars/${mio.id}/entries/${now.entries[0].id}`)).status, 404, 'es de otro calendario');
+
+  // Si se borra la receta queda su nombre; quien sale deja de verlo todo.
+  const luisCopy = (await luis('GET', '/recipes')).body[0];
+  await luis('POST', `${path}/entries`, { ...entry, recipeId: luisCopy.id });
+  assert.equal((await ana('GET', `/recipes/${luisCopy.id}`)).status, 200);
+  await ana('DELETE', `/recipes/${recipe.id}`);
+  assert.equal((await luis('DELETE', `${path}/members/${await idOf(ana)}`)).status, 403);
+  assert.equal((await luis('DELETE', `${path}/members/${luisId}`)).status, 200);
+  assert.equal((await luis('GET', path)).status, 404);
+  assert.equal((await ana('GET', `/recipes/${luisCopy.id}`)).status, 404, 'su receta deja de verse');
+  now = (await ana('GET', week)).body;
+  assert.deepEqual(now.entries.map((e) => [e.title, e.recipeId]), [['Gazpacho', null], ['Gazpacho', null]]);
+  assert.equal((await ana('DELETE', path)).status, 200);
+  assert.deepEqual((await ana('GET', '/calendars')).body, []);
+});

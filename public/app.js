@@ -17,9 +17,13 @@ const ICONS = {
   books: 'M5 4h4v16H5zM9 4h4v16H9zM14 5l4-1 3 15-4 1z',
   plus: 'M12 5v14M5 12h14',
   back: 'M15 5l-7 7 7 7',
+  next: 'M9 5l7 7-7 7',
   close: 'M6 6l12 12M18 6L6 18',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5',
-  pan: 'M3 10h12v3a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4zM15 11h6.500',
+  calendar: 'M4 6h16v14H4zM4 10.500h16M8 3.500v4M16 3.500v4',
+  settings: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4.500v5M8 14.500v5',
+  up: 'M6 15l6-6 6 6',
+  down: 'M6 9l6 6 6-6',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.500 20.500c0-4 3.500-6 7.500-6s7.500 2 7.500 6',
   camera: 'M4 8h4l1.5-3h5L16 8h4v11H4zM12 16.5a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z',
   people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-4 3-6 6.500-6s6.500 2 6.500 6M16 4.500a3.500 3.500 0 0 1 0 6.500M18 14.500c2.300.8 3.500 2.700 3.500 5.500',
@@ -552,49 +556,57 @@ function openNewCookbook() {
   );
 }
 
+// Gente de un recetario o de un calendario. kind es su nombre con artículo: «el recetario».
+function peopleSection(path, group, kind, leaveHash) {
+  const isOwner = group.ownerId === me.user.id;
+  const username = field('Nombre de usuario', { autocapitalize: 'none', autocomplete: 'off' });
+  const of = kind.replace(/^el /, 'del ');
+  return [
+    isOwner && el('form', {
+      onsubmit: attempt(async () => {
+        await send('POST', `${path}/members`, { username: username.input.value });
+        await render();
+        say('Cuenta añadida.');
+      }),
+    }, username.row, el('button', { textContent: 'Añadir' })),
+    el('ul', { className: 'people' },
+      group.members.map((m) => el('li', {},
+        cover(m.username),
+        el('span', { textContent: m.username + (m.id === group.ownerId ? ` (creó ${kind})` : '') }),
+        isOwner && m.id !== me.user.id && el('button', {
+          className: 'quiet',
+          textContent: 'Quitar',
+          onclick: attempt(async () => {
+            if (!(await ask(`¿Quitar a ${m.username}?`, `Dejará de ver «${group.name}».`, 'Quitar'))) return;
+            await send('DELETE', `${path}/members/${m.id}`);
+            await render();
+          }),
+        }),
+      )),
+    ),
+    el('button', {
+      className: 'danger',
+      textContent: isOwner ? `Borrar ${kind.slice(3)}` : `Salir ${of}`,
+      onclick: attempt(async () => {
+        const sure = isOwner
+          ? await ask(`¿Borrar «${group.name}»?`, 'Se borrará todo lo que contiene para todo el mundo.', 'Borrar')
+          : await ask(`¿Salir de «${group.name}»?`, kind === 'el calendario' ? 'Lo que añadiste seguirá apuntado, pero sin abrir tus recetas.' : 'Las recetas que añadiste seguirán en él.', 'Salir');
+        if (!sure) return;
+        await send('DELETE', isOwner ? path : `${path}/members/${me.user.id}`);
+        location.hash = leaveHash;
+      }),
+    }),
+  ];
+}
+
 async function peopleScreen(id) {
   const book = await api(`/cookbooks/${id}`);
-  const isOwner = book.ownerId === me.user.id;
-  const username = field('Nombre de usuario', { autocapitalize: 'none', autocomplete: 'off' });
   return [
     el('div', { className: 'top' }, iconLink('back', `Volver a ${book.name}`, `#/recetario/${id}`)),
     el('div', { className: 'narrow' },
       el('h1', { textContent: 'Personas' }),
       el('p', { className: 'muted', textContent: book.name }),
-      isOwner && !book.personal && el('form', {
-        onsubmit: attempt(async () => {
-          await send('POST', `/cookbooks/${id}/members`, { username: username.input.value });
-          await render();
-          say('Cuenta añadida.');
-        }),
-      }, username.row, el('button', { textContent: 'Añadir' })),
-      el('ul', { className: 'people' },
-        book.members.map((m) => el('li', {},
-          cover(m.username),
-          el('span', { textContent: m.username + (m.id === book.ownerId ? ' (creó el recetario)' : '') }),
-          isOwner && m.id !== me.user.id && el('button', {
-            className: 'quiet',
-            textContent: 'Quitar',
-            onclick: attempt(async () => {
-              if (!(await ask(`¿Quitar a ${m.username}?`, `Dejará de ver «${book.name}».`, 'Quitar'))) return;
-              await send('DELETE', `/cookbooks/${id}/members/${m.id}`);
-              await render();
-            }),
-          }),
-        )),
-      ),
-      !book.personal && el('button', {
-        className: 'danger',
-        textContent: isOwner ? 'Borrar recetario' : 'Salir del recetario',
-        onclick: attempt(async () => {
-          const sure = isOwner
-            ? await ask(`¿Borrar «${book.name}»?`, 'Se borrarán todas sus recetas para todo el mundo.', 'Borrar')
-            : await ask(`¿Salir de «${book.name}»?`, 'Las recetas que añadiste seguirán en él.', 'Salir');
-          if (!sure) return;
-          await send('DELETE', isOwner ? `/cookbooks/${id}` : `/cookbooks/${id}/members/${me.user.id}`);
-          location.hash = '#/recetarios';
-        }),
-      }),
+      !book.personal && peopleSection(`/cookbooks/${id}`, book, 'el recetario', '#/recetarios'),
     ),
   ];
 }
@@ -629,34 +641,39 @@ function jobCard(job, refresh) {
 
 // Pregunta por la cola mientras quede algo por leer y se siga en la misma pantalla.
 let pollTimer;
-function poll(work) {
+function poll(work, delay = 2500) {
   clearTimeout(pollTimer);
   const screen = turn;
   pollTimer = setTimeout(async () => {
     if (screen !== turn) return;
     try {
       if (document.visibilityState === 'visible') await work();
-      else poll(work);
+      else poll(work, delay);
     } catch (err) {
       if (err.status === 401) showLogin();
-      else poll(work);
+      else poll(work, delay);
     }
-  }, 2500);
+  }, delay);
+}
+
+// Una receta copiada en varios recetarios sale una sola vez.
+function withoutCopies(recipes) {
+  const seen = new Set();
+  return recipes.filter((r) => {
+    const key = r.sourceUrl ?? `${r.title}\n${r.ingredients.join('\n')}`;
+    return !seen.has(key) && seen.add(key);
+  });
 }
 
 async function utensilsScreen(selected) {
   const recipes = await api('/recipes');
-  // Una receta copiada en varios recetarios sale una sola vez.
-  const seen = new Set();
-  const unique = recipes.filter((r) => {
-    const key = r.sourceUrl ?? `${r.title}\n${r.ingredients.join('\n')}`;
-    return !seen.has(key) && seen.add(key);
-  });
+  const unique = withoutCopies(recipes);
   const count = (name) => unique.filter((r) => r.utensils?.includes(name)).length;
   const used = me.utensils.filter((name) => count(name) || name === selected);
   const shown = selected ? unique.filter((r) => r.utensils?.includes(selected)) : unique.filter((r) => r.utensils?.length);
   return [
-    el('div', { className: 'top' }, el('h1', { textContent: 'Utensilios' })),
+    el('div', { className: 'top' }, iconLink('back', 'Volver a mis recetas', '#/')),
+    el('h1', { textContent: 'Utensilios' }),
     used.length
       ? el('div', { className: 'chips' }, used.map((name) => {
           const chip = el('a', { className: 'chip', href: name === selected ? '#/utensilios' : utensilLink(name) }, name, el('span', { textContent: count(name) }));
@@ -682,7 +699,12 @@ async function cookbookScreen(id) {
   search.setAttribute('aria-label', 'Buscar recetas');
 
   const searchBox = el('div', { className: 'search' }, icon('search'), search);
+  const utensils = el('nav', { className: 'chips strip' });
+  utensils.setAttribute('aria-label', 'Buscar por utensilio');
   const fill = (items) => {
+    const used = me.utensils.filter((name) => recipes.some((r) => r.utensils?.includes(name)));
+    utensils.hidden = !used.length;
+    utensils.replaceChildren(...used.map((name) => el('a', { className: 'chip', href: utensilLink(name), textContent: name })));
     // Al buscar solo salen recetas ya leídas.
     const pending = search.value ? [] : jobs.filter((j) => j.cookbookId === book.id);
     const busy = new Set(pending.map((j) => j.recipeId));
@@ -744,6 +766,7 @@ async function cookbookScreen(id) {
     ),
     id ? el('h1', { textContent: book.name }) : el('div', { className: 'top' }, el('h1', { textContent: book.name })),
     searchBox,
+    utensils,
     none,
     list,
   ];
@@ -849,7 +872,11 @@ async function recipeScreen(id) {
   return [
     el('article', { className: 'recipe' },
       el('div', { className: 'top' },
-        iconLink('back', `Volver a ${r.cookbookName}`, bookLink(r.cookbookId)),
+        fromCalendar || !r.cookbookId
+          ? iconLink('back', 'Volver al calendario', '#/calendario')
+          : iconLink('back', `Volver a ${r.cookbookName}`, bookLink(r.cookbookId)),
+        el('span', { className: 'spacer' }),
+        r.cookbookId && iconButton('calendar', 'Añadir al calendario', attempt(() => openPlanRecipe(r))),
         el('button', { className: 'quiet', textContent: 'Copiar a recetario', onclick: () => openCopy(r) }),
       ),
       r.image && cover(r.title, r.image),
@@ -964,6 +991,243 @@ async function editScreen(id) {
       notes.row,
       el('button', { textContent: 'Guardar cambios' }),
       el('a', { className: 'button quiet', href: back, textContent: 'Cancelar' })),
+    ),
+  ];
+}
+
+// ---------- Calendario ----------
+// Los días son textos «2026-12-24» en la hora local, para que nadie los vea cambiados por su zona horaria.
+
+const dateOf = (day) => new Date(`${day}T12:00`);
+function dayText(date) {
+  const two = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+const today = () => dayText(new Date());
+function addDays(day, n) {
+  const date = dateOf(day);
+  date.setDate(date.getDate() + n);
+  return dayText(date);
+}
+const mondayOf = (day) => addDays(day, -((dateOf(day).getDay() + 6) % 7));
+const showDay = (day, options) => dateOf(day).toLocaleDateString('es', options);
+
+let shownWeek = null; // Se conserva al abrir una receta y volver.
+let fromCalendar = false;
+
+const lastCalendar = () => Number(localStorage.getItem('calendario'));
+
+async function calendarScreen(id) {
+  const calendars = await api('/calendars');
+  if (!calendars.length) {
+    return [
+      el('div', { className: 'top' }, el('h1', { textContent: 'Calendario' })),
+      el('div', { className: 'empty' },
+        el('strong', { textContent: 'Planifica qué vais a comer' }),
+        el('p', { className: 'muted', textContent: 'Crea un calendario, añade recetas a cada día y compártelo con quien quieras.' }),
+        el('button', { className: 'primary', textContent: 'Crear calendario', onclick: openNewCalendar })),
+    ];
+  }
+  const { id: current } = calendars.find((c) => c.id === (Number(id) || lastCalendar())) ?? calendars[0];
+  localStorage.setItem('calendario', current);
+  shownWeek ??= mondayOf(today());
+  const load = () => api(`/calendars/${current}?from=${shownWeek}&to=${addDays(shownWeek, 6)}`);
+  let calendar = await load();
+
+  const nav = el('div', { className: 'week-nav' });
+  const days = el('div', { className: 'days' });
+
+  async function refresh() {
+    const screen = turn;
+    const week = shownWeek;
+    const fresh = await load();
+    if (screen !== turn || week !== shownWeek) return;
+    const changed = JSON.stringify(fresh) !== JSON.stringify(calendar);
+    calendar = fresh;
+    if (changed) fill();
+    poll(refresh, 15_000); // Para ver lo que añaden los demás.
+  }
+  const move = (week) => attempt(async () => {
+    shownWeek = week;
+    calendar = await load();
+    if (week !== shownWeek) return;
+    fill();
+    scrollTo(0, 0);
+  });
+
+  function entryRow(entry) {
+    const content = [entry.recipeId && cover(entry.title, entry.image), el('span', { textContent: entry.title })];
+    const remove = iconButton('close', `Quitar ${entry.title}`, attempt(async () => {
+      if (!(await ask(`¿Quitar «${entry.title}»?`, entry.recipeId ? 'Se quita del calendario; la receta no se borra.' : 'Se quita del calendario.', 'Quitar'))) return;
+      await send('DELETE', `/calendars/${current}/entries/${entry.id}`);
+      await refresh();
+    }));
+    return el('li', {},
+      entry.recipeId ? el('a', { className: 'entry', href: `#/receta/${entry.recipeId}` }, content) : el('span', { className: 'entry' }, content),
+      remove,
+    );
+  }
+
+  function fill() {
+    const thisWeek = mondayOf(today());
+    const end = addDays(shownWeek, 6);
+    const sameMonth = shownWeek.slice(0, 7) === end.slice(0, 7);
+    nav.replaceChildren(...[
+      iconButton('back', 'Semana anterior', move(addDays(shownWeek, -7))),
+      el('strong', { textContent: `${showDay(shownWeek, { day: 'numeric', ...(!sameMonth && { month: 'short' }) })} – ${showDay(end, { day: 'numeric', month: sameMonth ? 'long' : 'short' })}` }),
+      shownWeek !== thisWeek && el('button', { className: 'quiet', textContent: 'Hoy', onclick: move(thisWeek) }),
+      iconButton('next', 'Semana siguiente', move(addDays(shownWeek, 7))),
+    ].filter(Boolean));
+    days.replaceChildren(...Array.from({ length: 7 }, (_, i) => {
+      const day = addDays(shownWeek, i);
+      const isToday = day === today();
+      const section = el('section', { className: isToday ? 'day today' : 'day' },
+        el('h2', {}, showDay(day, { weekday: 'long', day: 'numeric' }), isToday && el('span', { textContent: 'Hoy' })),
+        calendar.meals.map((meal) => el('div', { className: 'meal' },
+          el('span', { className: 'meal-name', textContent: meal.name }),
+          el('ul', {}, calendar.entries.filter((e) => e.day === day && e.mealId === meal.id).map(entryRow)),
+          iconButton('plus', `Añadir a ${meal.name}, ${showDay(day, { weekday: 'long', day: 'numeric' })}`, attempt(() => openPlan(calendar, day, meal, refresh))),
+        )),
+      );
+      if (isToday) section.dataset.start = '';
+      return section;
+    }));
+  }
+  fill();
+  poll(refresh, 15_000);
+
+  return [
+    el('div', { className: 'top' },
+      el('h1', { textContent: calendar.name }),
+      el('a', { className: 'button quiet', href: `#/calendario/${current}/ajustes` }, icon('settings'), 'Ajustes'),
+    ),
+    calendars.length > 1 && el('nav', { className: 'chips strip' }, calendars.map((c) => {
+      const chip = el('a', { className: 'chip', href: `#/calendario/${c.id}`, textContent: c.name });
+      if (c.id === current) chip.setAttribute('aria-current', 'true');
+      return chip;
+    })),
+    nav,
+    days,
+  ];
+}
+
+function openNewCalendar() {
+  const name = field('Nombre', { maxLength: 60, placeholder: 'Por ejemplo, Casa' });
+  openForm('Nuevo calendario', 'Empieza con comida y cena. Después puedes cambiarlas y añadir gente en Ajustes.', [name], 'Crear calendario', async () => {
+    const { id } = await send('POST', '/calendars', { name: name.input.value });
+    go(`#/calendario/${id}`);
+  });
+}
+
+// Un solo campo: busca entre las recetas o, si no es ninguna, se añade lo escrito.
+async function openPlan(calendar, day, meal, done) {
+  const recipes = withoutCopies(await api('/recipes'));
+  const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const input = el('input', { type: 'search', maxLength: 200, placeholder: 'Busca una receta o escribe otra cosa' });
+  input.setAttribute('aria-label', 'Receta o texto');
+  const list = el('ul', { className: 'pick' });
+  const problem = el('p', { className: 'error', hidden: true });
+  problem.setAttribute('role', 'alert');
+  const add = (what) => async () => {
+    try {
+      await send('POST', `/calendars/${calendar.id}/entries`, { day, mealId: meal.id, ...what });
+      sheet.close();
+      await done();
+    } catch (err) {
+      if (err.status === 401) return showLogin();
+      problem.textContent = err.message;
+      problem.hidden = false;
+    }
+  };
+  function fill() {
+    const text = input.value.trim();
+    const words = plain(text).split(/\s+/);
+    const found = recipes.filter((r) => words.every((w) => plain(r.title).includes(w))).slice(0, 50);
+    list.replaceChildren(...[
+      text && el('li', {}, el('button', { type: 'button', onclick: add({ title: text }) }, icon('plus'), el('span', { textContent: `Añadir «${text}»` }))),
+      ...found.map((r) => el('li', {}, el('button', { type: 'button', onclick: add({ recipeId: r.id }) }, cover(r.title, r.image), el('span', { textContent: r.title })))),
+    ].filter(Boolean));
+  }
+  input.addEventListener('input', fill);
+  fill();
+  const sheet = openSheet(`${meal.name}, ${showDay(day, { weekday: 'long', day: 'numeric' })}`,
+    calendar.memberCount > 1 && el('p', { className: 'muted', textContent: 'La gente del calendario podrá ver la receta que añadas.' }),
+    input, problem, list);
+}
+
+async function openPlanRecipe(recipe) {
+  const calendars = await api('/calendars');
+  if (!calendars.length) return openNewCalendar();
+  const select = (label, options) => {
+    const input = el('select', {}, options);
+    return { input, row: el('label', {}, label, input) };
+  };
+  const options = (list) => list.map((o) => el('option', { value: o.id, textContent: o.name }));
+  const where = select('Calendario', options(calendars));
+  if (calendars.some((c) => c.id === lastCalendar())) where.input.value = lastCalendar();
+  const chosen = () => calendars.find((c) => c.id === Number(where.input.value));
+  const day = field('Día', { type: 'date', value: today() });
+  const meal = select('Comida', options(chosen().meals));
+  where.input.addEventListener('change', () => meal.input.replaceChildren(...options(chosen().meals)));
+  const shared = calendars.some((c) => c.memberCount > 1);
+  openForm('Añadir al calendario', shared && 'Si el calendario es compartido, su gente podrá ver esta receta.',
+    [calendars.length > 1 && where, day, meal].filter(Boolean), 'Añadir', async () => {
+      const { id, name } = chosen();
+      await send('POST', `/calendars/${id}/entries`, { day: day.input.value, mealId: Number(meal.input.value), recipeId: recipe.id });
+      say(`Añadida a «${name}», ${showDay(day.input.value, { weekday: 'long', day: 'numeric', month: 'long' })}.`);
+    });
+}
+
+async function calendarSettingsScreen(id) {
+  const calendar = await api(`/calendars/${id}`);
+  const back = `#/calendario/${id}`;
+  const isOwner = calendar.ownerId === me.user.id;
+  const name = field('Nombre', { maxLength: 60, value: calendar.name });
+  const rows = el('ol', { className: 'meals' });
+  const addRow = (meal = { name: '' }) => {
+    const input = el('input', { required: true, maxLength: 30, value: meal.name, placeholder: 'Por ejemplo, Merienda' });
+    input.setAttribute('aria-label', 'Nombre de la comida');
+    const row = el('li', {}, input,
+      iconButton('up', 'Subir', () => row.previousElementSibling?.before(row)),
+      iconButton('down', 'Bajar', () => row.nextElementSibling?.after(row)),
+      iconButton('close', 'Quitar', () => {
+        if (rows.children.length > 1) row.remove();
+        else say('Tiene que quedar al menos una comida.');
+      }),
+    );
+    row.meal = meal;
+    rows.append(row);
+    return input;
+  };
+  calendar.meals.forEach(addRow);
+
+  const save = attempt(async () => {
+    const meals = [...rows.children].map((row) => ({ ...(row.meal.id && { id: row.meal.id }), name: row.querySelector('input').value }));
+    const removed = calendar.meals.filter((m) => !meals.some((kept) => kept.id === m.id)).map((m) => m.name);
+    if (removed.length && !(await ask(`¿Quitar ${removed.join(' y ')}?`, 'Se borrará también lo que haya planificado ahí, en todas las semanas.', 'Quitar'))) return;
+    await send('PUT', `/calendars/${id}`, { name: name.input.value, meals });
+    location.hash = back;
+    say('Cambios guardados.');
+  });
+
+  return [
+    el('div', { className: 'top' }, iconLink('back', `Volver a ${calendar.name}`, back)),
+    el('div', { className: 'narrow' },
+      el('h1', { textContent: isOwner ? 'Ajustes' : calendar.name }),
+      isOwner && el('form', { onsubmit: save },
+        name.row,
+        el('fieldset', {}, el('legend', { textContent: 'Comidas del día' }), rows,
+          el('button', {
+            type: 'button',
+            className: 'quiet',
+            onclick: () => (rows.children.length < 10 ? addRow().focus() : say('Puede haber 10 comidas como mucho.')),
+          }, icon('plus'), 'Añadir comida')),
+        el('button', { textContent: 'Guardar cambios' }),
+      ),
+      el('h2', { textContent: 'Personas' }),
+      el('p', { className: 'muted', textContent: 'Todas pueden añadir y quitar comidas, y ver las recetas que haya puestas.' }),
+      peopleSection(`/calendars/${id}`, calendar, 'el calendario', '#/calendario'),
+      el('p', {}, el('button', { className: 'quiet', onclick: openNewCalendar }, icon('plus'), 'Crear otro calendario')),
     ),
   ];
 }
@@ -1086,8 +1350,8 @@ function showBar(page) {
   const add = iconButton('plus', 'Añadir receta', openAdd);
   add.className = 'primary';
   bar.replaceChildren(
-    tab('home', 'Recetas', '#/', !page),
-    tab('pan', 'Utensilios', '#/utensilios', page === 'utensilios'),
+    tab('home', 'Recetas', '#/', !page || page === 'utensilios'),
+    tab('calendar', 'Calendario', '#/calendario', page === 'calendario'),
     add,
     tab('books', 'Recetarios', '#/recetarios', page.startsWith('recetario')),
     account,
@@ -1110,10 +1374,13 @@ async function render() {
       say('Ya tienes una cuenta. Para usar la invitación, cierra antes la sesión.');
       return render();
     }
+    if (page !== 'receta') fromCalendar = page === 'calendario';
     if (page === 'receta' && sub === 'editar') nodes = await editScreen(id);
     else if (page === 'receta') nodes = await recipeScreen(id);
     else if (page === 'cuenta') nodes = await accountScreen();
     else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
+    else if (page === 'calendario' && sub === 'ajustes') nodes = await calendarSettingsScreen(id);
+    else if (page === 'calendario') nodes = await calendarScreen(id);
     else if (page === 'recetarios') nodes = cookbooksScreen();
     else if (page === 'recetario' && sub === 'personas') nodes = await peopleScreen(id);
     else nodes = await cookbookScreen(page === 'recetario' ? id : null);
@@ -1136,7 +1403,9 @@ async function render() {
   const update = () => {
     view.replaceChildren(...nodes.filter(Boolean));
     if (me) showBar(page);
-    scrollTo(0, 0);
+    const start = view.querySelector('[data-start]');
+    if (start) start.scrollIntoView();
+    else scrollTo(0, 0);
   };
   if (document.startViewTransition && !calm.matches) {
     const transition = document.startViewTransition(update);
