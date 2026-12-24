@@ -285,10 +285,12 @@ export function openDb(path) {
     },
     setNutrition: (id, nutrition) =>
       run("UPDATE recipes SET data = json_set(data, '$.nutrition', json(?)) WHERE same = (SELECT same FROM recipes WHERE id = ?)", JSON.stringify(nutrition), id),
+    // Quien la copia desde un enlace o un calendario se lleva lo que ve, no lo que decía antes de editarla.
     copyRecipe(id, cookbookId, userId) {
       const { lastInsertRowid } = run(
         `INSERT INTO recipes (cookbook_id, added_by, source_url, data, search, same, base, base_same)
-         SELECT ?, ?, source_url, data, search, same, base, base_same FROM recipes WHERE id = ?`,
+         SELECT ?1, ?2, source_url, data, search, same, iif(mine, base, NULL), iif(mine, base_same, NULL)
+         FROM (SELECT *, EXISTS (SELECT 1 FROM members m WHERE m.cookbook_id = r.cookbook_id AND m.user_id = ?2) AS mine FROM recipes r WHERE id = ?3)`,
         cookbookId, userId, id,
       );
       return toRecipe(get(`${RECIPES} WHERE r.id = ?`, lastInsertRowid));
@@ -301,13 +303,13 @@ export function openDb(path) {
         ?? (row.source_url && get(`SELECT data, same FROM recipes WHERE source_url = ? AND ${UNEDITED} ORDER BY id DESC`, row.source_url))
         ?? (row.source_url && get('SELECT data, NULL AS same FROM originals WHERE url = ?', row.source_url))
         ?? (row.base && { data: row.base, same: row.base_same });
-      return found ? { recipe: JSON.parse(found.data), same: found.same } : null;
+      return found ? { recipe: { ...JSON.parse(found.data), sourceUrl: row.source_url }, same: found.same } : null;
     },
     // Se quita la versión editada y en su sitio queda la original.
     restoreOriginal(id) {
       const original = api.originalOf(id);
       if (!original) return false;
-      const { recipe, same } = original;
+      const { recipe: { sourceUrl, ...recipe }, same } = original;
       run(`UPDATE recipes SET data = ?, search = ?, same = coalesce(?, ${NEW_SAME}), base = NULL, base_same = NULL WHERE id = ?`, JSON.stringify(recipe), searchText(recipe), same, id);
       return true;
     },
@@ -321,34 +323,47 @@ export function openDb(path) {
     },
     saveOriginal: (url, recipe) => run('INSERT INTO originals VALUES (?, ?) ON CONFLICT (url) DO UPDATE SET data = excluded.data', url, JSON.stringify(recipe)),
     // Todo lo del servidor, sin mirar de quién es: solo para administradores.
-    // Cada receta sale una vez, con todos los recetarios en los que está y las versiones editadas que cuelgan de ella.
+    // Las originales, cada una con los recetarios en los que está y las modificadas que salen de ella, y aparte las modificadas.
+    // «view» dice dónde se abre: una original puede quedar solo guardada, sin estar ya en ningún recetario.
     everyRecipe() {
-      const recipes = new Map();
+      const groups = new Map();
       for (const { same, baseSame, edited, addedBy, cookbookName, owner, ...recipe } of all(
         `SELECT r.id, r.same, r.base_same AS baseSame, json_extract(r.data, '$.edited') AS edited, json_extract(r.data, '$.title') AS title, json_extract(r.data, '$.image') AS image, r.source_url AS sourceUrl,
            u.username AS addedBy, c.name AS cookbookName, o.username AS owner
          FROM recipes r JOIN cookbooks c ON c.id = r.cookbook_id JOIN users o ON o.id = c.owner_id LEFT JOIN users u ON u.id = r.added_by
          ORDER BY r.id DESC`,
       )) {
-        if (!recipes.has(same)) recipes.set(same, { ...recipe, baseSame, edited: Boolean(edited), places: [], versions: [] });
-        recipes.get(same).places.push({ addedBy, cookbookName, owner });
+        if (!groups.has(same)) groups.set(same, { recipe: { ...recipe, view: 'receta', places: [] }, same, baseSame, edited });
+        groups.get(same).recipe.places.push({ addedBy, cookbookName, owner });
       }
-      const byUrl = new Map([...recipes.values()].filter((r) => !r.edited && r.sourceUrl).map((r) => [r.sourceUrl, r]));
-      return [...recipes.values()].filter(({ baseSame, ...version }) => {
-        const original = version.edited && (recipes.get(baseSame) ?? byUrl.get(version.sourceUrl));
-        if (original) original.versions.push({ id: version.id, title: version.title, places: version.places });
-        return !original;
-      }).map(({ baseSame, ...recipe }) => recipe);
+      const originals = [];
+      const known = new Map(); // Por grupo y por enlace.
+      const addOriginal = (original, ...keys) => {
+        originals.push(original);
+        for (const key of keys) if (key && !known.has(key)) known.set(key, original);
+      };
+      const list = [...groups.values()];
+      for (const { recipe, same, edited } of list) if (!edited) addOriginal({ ...recipe, versions: [] }, same, recipe.sourceUrl);
+      const modified = list.filter((g) => g.edited).map(({ recipe, baseSame }) => {
+        const find = () => known.get(baseSame) ?? known.get(recipe.sourceUrl);
+        const saved = !find() && api.originalOf(recipe.id)?.recipe;
+        if (saved) {
+          addOriginal({ id: recipe.id, title: saved.title, image: saved.image, sourceUrl: recipe.sourceUrl, view: 'original', places: [], versions: [] }, baseSame, recipe.sourceUrl);
+        }
+        const original = find();
+        original?.versions.push({ id: recipe.id, title: recipe.title, places: recipe.places });
+        return { ...recipe, originalTitle: original?.title ?? null };
+      });
+      for (const { url, ...saved } of all("SELECT rowid AS id, url, json_extract(data, '$.title') AS title, json_extract(data, '$.image') AS image FROM originals ORDER BY rowid DESC")) {
+        if (!known.has(url)) addOriginal({ ...saved, sourceUrl: url, view: 'guardada', places: [], versions: [] }, url);
+      }
+      return { originals, modified };
     },
     places: (id) =>
       all(`SELECT c.name AS cookbookName, o.username AS owner, u.username AS addedBy
            FROM recipes r JOIN cookbooks c ON c.id = r.cookbook_id JOIN users o ON o.id = c.owner_id LEFT JOIN users u ON u.id = r.added_by
            WHERE r.same = (SELECT same FROM recipes WHERE id = ?) ORDER BY r.id DESC`, id),
     anyRecipe: (id) => toRecipe(get(`${RECIPES} WHERE r.id = ?`, id)),
-    originals: () =>
-      all(`SELECT rowid AS id, json_extract(data, '$.title') AS title, json_extract(data, '$.image') AS image, url AS sourceUrl,
-             (SELECT count(*) FROM recipes WHERE source_url = url) AS uses
-           FROM originals ORDER BY rowid DESC`),
     originalById(id) {
       const row = get('SELECT url, data FROM originals WHERE rowid = ?', id);
       return row && { ...JSON.parse(row.data), sourceUrl: row.url };

@@ -818,7 +818,7 @@ test('los administradores ven todas las recetas y los originales', async () => {
   assert.equal((await ana('POST', `/admin/recipes/${id}/reread`)).status, 403);
 
   const list = async () => (await admin('GET', '/admin/recipes')).body;
-  const listed = (await list()).recipes.find((r) => r.id === id);
+  const listed = (await list()).originals.find((r) => r.id === id);
   assert.deepEqual([listed.places, listed.sourceUrl], [[{ addedBy: 'ver-ana', cookbookName: 'Mis recetas', owner: 'ver-ana' }], url]);
   assert.equal((await admin('GET', `/recipes/${id}`)).status, 404, 'no pasa a ser suya');
   assert.equal((await admin('DELETE', `/recipes/${id}`)).status, 404);
@@ -836,7 +836,7 @@ test('los administradores ven todas las recetas y los originales', async () => {
 
   await ana('DELETE', `/recipes/${id}`);
   const original = (await list()).originals.find((o) => o.sourceUrl === url);
-  assert.equal(original.uses, 0);
+  assert.deepEqual([original.places, original.view], [[], 'guardada']);
   assert.equal((await admin('GET', `/admin/originals/${original.id}`)).body.title, AI_RECIPE.title);
   assert.equal((await admin('GET', '/admin/recipes/999999')).status, 404);
 });
@@ -851,7 +851,7 @@ test('la misma receta en varios recetarios, hasta que alguien la edita', async (
   const copy = (await ana('POST', `/recipes/${id}/copy`, { cookbookId: casa })).body;
   const other = (await luis('POST', '/import', { url })).body.recipe;
   const get = async (user, recipe) => (await user('GET', `/recipes/${recipe}`)).body;
-  const listed = async () => (await admin('GET', '/admin/recipes')).body.recipes.filter((r) => r.sourceUrl === url);
+  const listed = async () => (await admin('GET', '/admin/recipes')).body.originals.filter((r) => r.sourceUrl === url);
 
   let [one, ...rest] = await listed();
   assert.deepEqual([rest.length, one.places.length], [0, 3], 'sale una sola vez');
@@ -870,6 +870,10 @@ test('la misma receta en varios recetarios, hasta que alguien la edita', async (
   assert.deepEqual((await get(ana, copy.id)).alsoIn, []);
   [one, ...rest] = await listed();
   assert.deepEqual([rest.length, one.title, one.places.length, one.versions.map((v) => v.title)], [0, AI_RECIPE.title, 2, ['A mi manera']], 'la editada cuelga de la original');
+  const modified = (await admin('GET', '/admin/recipes')).body.modified.filter((r) => r.sourceUrl === url);
+  assert.deepEqual(modified.map((r) => [r.id, r.originalTitle, r.places.length]), [[copy.id, AI_RECIPE.title, 1]]);
+  assert.equal((await admin('GET', `/admin/recipes/${copy.id}/original`)).body.title, AI_RECIPE.title);
+  assert.equal((await ana('GET', `/admin/recipes/${copy.id}/original`)).status, 403);
   assert.deepEqual((await admin('GET', `/admin/recipes/${id}`)).body.versions.map((v) => v.id), [copy.id]);
 
   // Releer cambia las que nadie ha tocado, y respeta la editada.
@@ -902,6 +906,16 @@ test('volver de una versión editada a la original', async () => {
   await ana('PUT', `/recipes/${id}`, edit('Segunda'));
   await ana('PUT', `/recipes/${id}`, edit('Tercera'));
   assert.equal((await get(id)).originalTitle, 'Primera');
+  assert.equal((await ana('GET', `/recipes/${id}/original`)).body.title, 'Primera');
+  assert.equal((await luis('GET', `/recipes/${id}/original`)).status, 404);
+  const kept = db.everyRecipe().originals.find((r) => r.title === 'Primera');
+  assert.deepEqual([kept.id, kept.view, kept.versions.length], [id, 'original', 1], 'la original sigue en la lista');
+  // Quien la recibe por un enlace no ve lo que decía antes de editarla.
+  const { token } = (await ana('POST', `/recipes/${id}/share`)).body;
+  const luisBook = (await luis('GET', '/me')).body.cookbooks[0].id;
+  const received = (await luis('POST', `/shared/${token}/copy`, { cookbookId: luisBook })).body;
+  assert.equal((await luis('GET', `/recipes/${received.id}`)).body.originalTitle, null);
+  assert.equal((await luis('GET', `/recipes/${received.id}/original`)).status, 404);
   assert.equal((await luis('POST', `/recipes/${id}/restore`)).status, 404);
   assert.equal((await ana('POST', `/recipes/${id}/restore`)).status, 200);
   const back = await get(id);

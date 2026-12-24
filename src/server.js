@@ -429,7 +429,8 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       // Vista desde un calendario, no se dice en qué recetario ajeno está.
       const hidden = !inCookbooks(recipe, user) && { cookbookId: null, cookbookName: null, cookbookOwnerId: null };
       const editable = canEdit(recipe, user);
-      return { ...recipe, ...hidden, alsoIn: db.alsoIn(recipe.id, user.id), originalTitle: db.originalOf(recipe.id)?.recipe.title ?? null, canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id) };
+      const originalTitle = (inCookbooks(recipe, user) && db.originalOf(recipe.id)?.recipe.title) || null;
+      return { ...recipe, ...hidden, alsoIn: db.alsoIn(recipe.id, user.id), originalTitle, canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id) };
     }],
     ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
       const { cookbookId } = await readBody(req, Copy);
@@ -476,6 +477,10 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
         calculating.delete(user.id);
       }
     }],
+    ['GET', '/recipes/:id/original', ({ user, ids: [id] }) => {
+      const recipe = requireRecipe(id, user);
+      return requireAny(inCookbooks(recipe, user) && db.originalOf(recipe.id)?.recipe);
+    }],
     ['POST', '/recipes/:id/restore', ({ user, ids: [id] }) => {
       if (!db.restoreOriginal(requireEditable(id, user).id)) throw new UserError(400, 'No se guardó la original de esta receta.');
     }],
@@ -492,13 +497,17 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     // Los administradores lo ven todo, pero desde aquí no cambian ni borran las recetas de otros.
     ['GET', '/admin/recipes', ({ user }) => {
       requireAdmin(user);
-      return { recipes: db.everyRecipe(), originals: db.originals() };
+      return db.everyRecipe();
     }],
     ['GET', '/admin/recipes/:id', ({ user, ids: [id] }) => {
       requireAdmin(user);
       const recipe = requireAny(db.anyRecipe(Number(id)));
-      const versions = db.everyRecipe().find((r) => r.id === recipe.id || db.anyRecipe(r.id).same === recipe.same)?.versions ?? [];
+      const versions = db.everyRecipe().originals.find((r) => r.view === 'receta' && db.anyRecipe(r.id).same === recipe.same)?.versions ?? [];
       return { ...recipe, originalTitle: db.originalOf(recipe.id)?.recipe.title ?? null, places: db.places(recipe.id), versions };
+    }],
+    ['GET', '/admin/recipes/:id/original', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      return requireAny(db.originalOf(Number(id))?.recipe);
     }],
     ['GET', '/admin/originals/:id', ({ user, ids: [id] }) => {
       requireAdmin(user);

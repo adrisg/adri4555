@@ -576,7 +576,7 @@ function accountTabs(page) {
 
 // Todas las recetas del servidor. Se recuerda lo buscado al volver de una receta.
 const placeName = ({ addedBy, cookbookName, owner }) => `${addedBy ?? 'Cuenta borrada'} · ${cookbookName}${owner === addedBy ? '' : `, de ${owner}`}`;
-const every = { originals: false, text: '' };
+const every = { tab: 'originals', text: '' };
 async function everyScreen() {
   const all = await api('/admin/recipes');
   const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -586,30 +586,29 @@ async function everyScreen() {
   const search = el('input', { type: 'search', value: every.text, placeholder: 'Buscar por nombre, usuario o web' });
   search.setAttribute('aria-label', 'Buscar en todas las recetas');
   const detail = (r) => {
-    if (every.originals) return r.uses ? `En ${r.uses} ${r.uses === 1 ? 'recetario' : 'recetarios'}` : 'Ya no está en ningún recetario';
-    const where = r.places.length > 1 ? `En ${r.places.length} recetarios` : placeName(r.places[0]);
-    return r.versions.length ? `${where} · ${r.versions.length} ${r.versions.length === 1 ? 'versión editada' : 'versiones editadas'}` : where;
+    const where = r.places.length > 1 ? `En ${r.places.length} recetarios` : r.places.length ? placeName(r.places[0]) : 'Guardada, sin recetario';
+    if (every.tab === 'modified') return r.originalTitle && r.originalTitle !== r.title ? `${where} · de «${r.originalTitle}»` : where;
+    return r.versions.length ? `${where} · ${r.versions.length} ${r.versions.length === 1 ? 'modificada' : 'modificadas'}` : where;
   };
-  const choice = (label, originals) => {
-    const button = el('button', { textContent: label, onclick: () => { every.originals = originals; fill(); } });
-    return { button, originals };
-  };
-  const choices = [choice(`En recetarios (${all.recipes.length})`, false), choice(`Originales (${all.originals.length})`, true)];
+  const choices = [['originals', 'Originales'], ['modified', 'Modificadas']].map(([tab, label]) => ({
+    tab,
+    button: el('button', { textContent: `${label} (${all[tab].length})`, onclick: () => { every.tab = tab; fill(); } }),
+  }));
   function fill() {
-    for (const { button, originals } of choices) button.setAttribute('aria-pressed', String(originals === every.originals));
-    about.textContent = every.originals
-      ? 'Lo que se leyó de cada enlace, tal cual. Se conserva aunque la receta se edite o se borre.'
-      : 'Las recetas de todas las cuentas. Puedes verlas, pero solo las cambia quien puede editarlas.';
+    for (const { button, tab } of choices) button.setAttribute('aria-pressed', String(tab === every.tab));
+    about.textContent = every.tab === 'originals'
+      ? 'Las recetas de todas las cuentas, como se guardaron. Siguen aquí aunque alguien las modifique.'
+      : 'Las recetas que alguien ha cambiado a mano.';
     const words = plain(every.text).split(/\s+/).filter(Boolean);
-    const items = every.originals ? all.originals : all.recipes;
+    const items = all[every.tab];
     const found = items.filter((r) => {
-      const text = plain([r.title, r.sourceUrl, ...(r.versions ?? []).map((v) => v.title), ...[r, ...(r.versions ?? [])].flatMap((v) => v.places ?? []).map((p) => `${placeName(p)} ${p.owner}`)].filter(Boolean).join(' '));
+      const text = plain([r.title, r.sourceUrl, ...r.places.map((p) => `${placeName(p)} ${p.owner}`)].filter(Boolean).join(' '));
       return words.every((w) => text.includes(w));
     });
     none.hidden = found.length > 0;
     none.textContent = items.length ? 'Nada coincide con la búsqueda.' : 'Todavía no hay ninguna.';
     list.replaceChildren(...found.map((r) => el('li', {},
-      el('a', { className: 'card', href: `#/todas/${r.id}${every.originals ? '/original' : ''}` },
+      el('a', { className: 'card', href: `#/todas/${r.id}${r.view === 'receta' ? '' : `/${r.view}`}` },
         cover(r.title, r.image), el('strong', { textContent: r.title }), el('span', { className: 'muted', textContent: detail(r) })))));
   }
   search.addEventListener('input', () => { every.text = search.value; fill(); });
@@ -624,23 +623,34 @@ async function everyScreen() {
   ];
 }
 
-async function everyRecipeScreen(id, original) {
-  const r = await api(`/admin/${original ? 'originals' : 'recipes'}/${id}`);
+// La original de una receta modificada, solo para verla.
+async function originalScreen(id, back, path) {
+  const r = await api(`${path}/${id}/original`);
+  return recipeArticle({ ...r, note: 'Original' },
+    el('div', { className: 'top' }, iconLink('back', 'Volver a la modificada', back)),
+    r.sourceUrl && el('div', { className: 'manage' },
+      el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Abrir el enlace' })),
+  );
+}
+
+async function everyRecipeScreen(id, saved) {
+  const r = await api(`/admin/${saved ? 'originals' : 'recipes'}/${id}`);
   return recipeArticle({ ...r, addedBy: null },
     el('div', { className: 'top' },
       iconLink('back', 'Volver a todas las recetas', '#/todas'),
       el('span', { className: 'spacer' }),
-      original && el('button', { className: 'quiet', textContent: 'Guardar en mis recetas', onclick: attempt(() => importRecipe({ url: r.sourceUrl })) }),
+      saved && el('button', { className: 'quiet', textContent: 'Guardar en mis recetas', onclick: attempt(() => importRecipe({ url: r.sourceUrl })) }),
     ),
     el('div', { className: 'manage' },
+      r.originalTitle && el('a', { className: 'button quiet', href: `#/todas/${id}/original`, textContent: 'Ver la original' }),
       r.places && el('section', { className: 'places' },
         el('h2', { textContent: 'Dónde está' }),
         el('ul', {}, r.places.map((p) => el('li', { textContent: placeName(p) })))),
       r.versions?.length > 0 && el('section', { className: 'places' },
-        el('h2', { textContent: 'Versiones editadas' }),
+        el('h2', { textContent: 'Modificadas' }),
         el('ul', {}, r.versions.map((v) => el('li', {}, el('a', { href: `#/todas/${v.id}`, textContent: v.title }), ` ${v.places.map(placeName).join(', ')}`)))),
-      r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
-      !original && r.sourceUrl && el('button', {
+      r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Abrir el enlace' }),
+      !saved && r.sourceUrl && el('button', {
         className: 'quiet',
         textContent: 'Volver a leer',
         onclick: attempt(async () => {
@@ -1127,7 +1137,8 @@ function recipeArticle(r, top, manage) {
       r.image && cover(r.title, r.image),
       el('h1', { textContent: r.title }),
       r.addedBy && r.addedById !== me?.user.id && el('p', { className: 'muted', textContent: `Añadida por ${r.addedBy}` }),
-      r.originalTitle && el('p', { className: 'muted', textContent: r.originalTitle === r.title ? 'Versión editada' : `Versión editada de «${r.originalTitle}»` }),
+      r.note && el('p', { className: 'muted', textContent: r.note }),
+      r.originalTitle && el('p', { className: 'muted', textContent: r.originalTitle === r.title ? 'Modificada' : `Modificada, de «${r.originalTitle}»` }),
       r.summary && el('p', { className: 'summary', textContent: r.summary }),
       facts.length > 0 && el('dl', { className: 'facts' },
         facts.map(([name, value]) => el('div', {}, el('dt', { textContent: name }), el('dd', { textContent: value }))),
@@ -1183,18 +1194,19 @@ async function recipeScreen(id) {
     ),
     el('div', { className: 'manage' },
       r.canEdit && el('a', { className: 'button quiet', href: `#/receta/${id}/editar`, textContent: 'Editar' }),
+      r.originalTitle && el('a', { className: 'button quiet', href: `#/receta/${id}/original`, textContent: 'Ver la original' }),
       r.canEdit && r.originalTitle && el('button', {
         className: 'quiet',
         textContent: 'Volver a la original',
         onclick: attempt(async () => {
-          if (!(await ask('¿Volver a la original?', 'Se borrará esta versión editada y en su lugar quedará la original.', 'Volver a la original'))) return;
+          if (!(await ask('¿Volver a la original?', 'Se borrará esta versión modificada y en su lugar quedará la original.', 'Volver a la original'))) return;
           await send('POST', `/recipes/${id}/restore`);
           await render();
           say('Esta es la original.');
         }),
       }),
       r.canEdit && r.ingredients.length > 0 && (me.user.isAdmin || !r.nutrition) && el('button', { className: 'quiet', textContent: r.nutrition ? 'Recalcular calorías' : 'Calcular calorías', onclick: calculate }),
-      r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
+      r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Abrir el enlace' }),
       r.sourceUrl && r.canEdit && !me.user.isAdmin && el('button', {
         className: 'quiet',
         disabled: r.rereadRequested,
@@ -1244,7 +1256,7 @@ async function sharedScreen(token) {
         : el('button', { className: 'quiet', textContent: 'Entrar para guardarla', onclick: () => showLogin(false) }),
     ),
     r.sourceUrl && el('div', { className: 'manage' },
-      el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' })),
+      el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Abrir el enlace' })),
   );
 }
 
@@ -1905,13 +1917,14 @@ async function render() {
     }
     if (page !== 'receta') fromCalendar = page === 'calendario';
     if (page === 'receta' && sub === 'editar') nodes = await editScreen(id);
+    else if (page === 'receta' && sub === 'original') nodes = await originalScreen(id, `#/receta/${id}`, '/recipes');
     else if (page === 'compartida') nodes = await sharedScreen(id);
     else if (page === 'nueva') nodes = await editScreen(null, id);
     else if (page === 'receta') nodes = await recipeScreen(id);
     else if (page === 'cuenta') nodes = accountScreen();
     else if (page === 'app') nodes = await appScreen();
     else if (page === 'usuarios') nodes = await usersScreen();
-    else if (page === 'todas') nodes = id ? await everyRecipeScreen(id, sub === 'original') : await everyScreen();
+    else if (page === 'todas') nodes = id ? await (sub === 'original' ? originalScreen(id, `#/todas/${id}`, '/admin/recipes') : everyRecipeScreen(id, sub === 'guardada')) : await everyScreen();
     else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
     else if (page === 'calendario' && sub === 'ajustes') nodes = await calendarSettingsScreen(id);
     else if (page === 'calendario') nodes = await calendarScreen(id);
