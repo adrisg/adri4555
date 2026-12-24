@@ -159,11 +159,6 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     if (!recipe) throw new UserError(404, 'No encuentro esa receta.');
     return recipe;
   }
-  // Si alguien había pedido releerla, ya está hecho.
-  function attended(recipeId) {
-    const request = db.rereadRequests().find((q) => q.recipeId === recipeId);
-    if (request) db.removeRereadRequest(request.id);
-  }
   function reread({ id, cookbookId, title, image }, userId, payload) {
     if (db.jobs(userId).some((j) => j.recipeId === id && j.status !== 'failed')) return;
     queue.add({ userId, cookbookId, recipeId: id, title, image, payload });
@@ -434,7 +429,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       // Vista desde un calendario, no se dice en qué recetario ajeno está.
       const hidden = !inCookbooks(recipe, user) && { cookbookId: null, cookbookName: null, cookbookOwnerId: null };
       const editable = canEdit(recipe, user);
-      return { ...recipe, ...hidden, canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id) };
+      return { ...recipe, ...hidden, alsoIn: db.alsoIn(recipe.id, user.id), originalTitle: db.originalOf(recipe.id)?.recipe.title ?? null, canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id) };
     }],
     ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
       const { cookbookId } = await readBody(req, Copy);
@@ -481,12 +476,15 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
         calculating.delete(user.id);
       }
     }],
+    ['POST', '/recipes/:id/restore', ({ user, ids: [id] }) => {
+      if (!db.restoreOriginal(requireEditable(id, user).id)) throw new UserError(400, 'No se guardó la original de esta receta.');
+    }],
     // Volver a leer gasta IA, así que lo hacen los administradores. Los demás lo piden.
     ['POST', '/recipes/:id/reread', ({ user, ids: [id] }) => {
       const recipe = requireLinked(id, user);
       requireAdmin(user);
       reread(recipe, user.id);
-      attended(recipe.id);
+      db.attendRequests(recipe.id);
     }],
     ['POST', '/recipes/:id/reread-request', ({ user, ids: [id] }) => {
       db.requestReread(requireLinked(id, user).id, user.id);
@@ -498,7 +496,9 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     }],
     ['GET', '/admin/recipes/:id', ({ user, ids: [id] }) => {
       requireAdmin(user);
-      return requireAny(db.anyRecipe(Number(id)));
+      const recipe = requireAny(db.anyRecipe(Number(id)));
+      const versions = db.everyRecipe().find((r) => r.id === recipe.id || db.anyRecipe(r.id).same === recipe.same)?.versions ?? [];
+      return { ...recipe, originalTitle: db.originalOf(recipe.id)?.recipe.title ?? null, places: db.places(recipe.id), versions };
     }],
     ['GET', '/admin/originals/:id', ({ user, ids: [id] }) => {
       requireAdmin(user);
@@ -510,7 +510,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       if (!recipe.sourceUrl) throw new UserError(400, NO_LINK);
       // Se lee en nombre de quien tiene el recetario, que siempre pertenece a él, sin gastarle lecturas.
       reread(recipe, recipe.cookbookOwnerId, { free: true });
-      attended(recipe.id);
+      db.attendRequests(recipe.id);
     }],
     ['GET', '/requests', ({ user }) => {
       requireAdmin(user);
@@ -521,7 +521,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       const request = db.rereadRequests().find((q) => q.id === Number(id));
       if (!request) throw new UserError(404, 'Esa petición ya no está.');
       reread({ ...request, id: request.recipeId }, request.userId, { free: true });
-      db.removeRereadRequest(request.id);
+      db.attendRequests(request.recipeId);
     }],
     ['DELETE', '/requests/:id', ({ user, ids: [id] }) => {
       requireAdmin(user);

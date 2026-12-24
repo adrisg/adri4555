@@ -575,6 +575,7 @@ function accountTabs(page) {
 }
 
 // Todas las recetas del servidor. Se recuerda lo buscado al volver de una receta.
+const placeName = ({ addedBy, cookbookName, owner }) => `${addedBy ?? 'Cuenta borrada'} · ${cookbookName}${owner === addedBy ? '' : `, de ${owner}`}`;
 const every = { originals: false, text: '' };
 async function everyScreen() {
   const all = await api('/admin/recipes');
@@ -586,7 +587,8 @@ async function everyScreen() {
   search.setAttribute('aria-label', 'Buscar en todas las recetas');
   const detail = (r) => {
     if (every.originals) return r.uses ? `En ${r.uses} ${r.uses === 1 ? 'recetario' : 'recetarios'}` : 'Ya no está en ningún recetario';
-    return [r.addedBy ?? 'Cuenta borrada', r.owner === r.addedBy ? r.cookbookName : `${r.cookbookName}, de ${r.owner}`].join(' · ');
+    const where = r.places.length > 1 ? `En ${r.places.length} recetarios` : placeName(r.places[0]);
+    return r.versions.length ? `${where} · ${r.versions.length} ${r.versions.length === 1 ? 'versión editada' : 'versiones editadas'}` : where;
   };
   const choice = (label, originals) => {
     const button = el('button', { textContent: label, onclick: () => { every.originals = originals; fill(); } });
@@ -601,7 +603,7 @@ async function everyScreen() {
     const words = plain(every.text).split(/\s+/).filter(Boolean);
     const items = every.originals ? all.originals : all.recipes;
     const found = items.filter((r) => {
-      const text = plain([r.title, r.addedBy, r.owner, r.cookbookName, r.sourceUrl].filter(Boolean).join(' '));
+      const text = plain([r.title, r.sourceUrl, ...(r.versions ?? []).map((v) => v.title), ...[r, ...(r.versions ?? [])].flatMap((v) => v.places ?? []).map((p) => `${placeName(p)} ${p.owner}`)].filter(Boolean).join(' '));
       return words.every((w) => text.includes(w));
     });
     none.hidden = found.length > 0;
@@ -624,19 +626,25 @@ async function everyScreen() {
 
 async function everyRecipeScreen(id, original) {
   const r = await api(`/admin/${original ? 'originals' : 'recipes'}/${id}`);
-  return recipeArticle(r,
+  return recipeArticle({ ...r, addedBy: null },
     el('div', { className: 'top' },
       iconLink('back', 'Volver a todas las recetas', '#/todas'),
       el('span', { className: 'spacer' }),
       original && el('button', { className: 'quiet', textContent: 'Guardar en mis recetas', onclick: attempt(() => importRecipe({ url: r.sourceUrl })) }),
     ),
     el('div', { className: 'manage' },
+      r.places && el('section', { className: 'places' },
+        el('h2', { textContent: 'Dónde está' }),
+        el('ul', {}, r.places.map((p) => el('li', { textContent: placeName(p) })))),
+      r.versions?.length > 0 && el('section', { className: 'places' },
+        el('h2', { textContent: 'Versiones editadas' }),
+        el('ul', {}, r.versions.map((v) => el('li', {}, el('a', { href: `#/todas/${v.id}`, textContent: v.title }), ` ${v.places.map(placeName).join(', ')}`)))),
       r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
       !original && r.sourceUrl && el('button', {
         className: 'quiet',
         textContent: 'Volver a leer',
         onclick: attempt(async () => {
-          if (!(await ask('¿Volver a leer la receta?', `Se sustituirá en «${r.cookbookName}» por una lectura nueva${r.edited ? ', y se perderán los cambios hechos a mano' : ''}.`, 'Volver a leer'))) return;
+          if (!(await ask('¿Volver a leer la receta?', `Se sustituirá por una lectura nueva en todos los recetarios donde nadie la haya cambiado${r.edited ? ', y también aquí, donde se perderán los cambios hechos a mano' : ''}.`, 'Volver a leer'))) return;
           await send('POST', `/admin/recipes/${id}/reread`);
           say('Se está leyendo. Tardará un poco en cambiar.');
         }),
@@ -895,8 +903,7 @@ function poll(work, delay = 2500) {
 function withoutCopies(recipes) {
   const seen = new Set();
   return recipes.filter((r) => {
-    const key = r.sourceUrl ?? `${r.title}\n${r.ingredients.join('\n')}`;
-    return !seen.has(key) && seen.add(key);
+    return !seen.has(r.same) && seen.add(r.same);
   });
 }
 
@@ -1120,6 +1127,7 @@ function recipeArticle(r, top, manage) {
       r.image && cover(r.title, r.image),
       el('h1', { textContent: r.title }),
       r.addedBy && r.addedById !== me?.user.id && el('p', { className: 'muted', textContent: `Añadida por ${r.addedBy}` }),
+      r.originalTitle && el('p', { className: 'muted', textContent: r.originalTitle === r.title ? 'Versión editada' : `Versión editada de «${r.originalTitle}»` }),
       r.summary && el('p', { className: 'summary', textContent: r.summary }),
       facts.length > 0 && el('dl', { className: 'facts' },
         facts.map(([name, value]) => el('div', {}, el('dt', { textContent: name }), el('dd', { textContent: value }))),
@@ -1175,6 +1183,16 @@ async function recipeScreen(id) {
     ),
     el('div', { className: 'manage' },
       r.canEdit && el('a', { className: 'button quiet', href: `#/receta/${id}/editar`, textContent: 'Editar' }),
+      r.canEdit && r.originalTitle && el('button', {
+        className: 'quiet',
+        textContent: 'Volver a la original',
+        onclick: attempt(async () => {
+          if (!(await ask('¿Volver a la original?', 'Se borrará esta versión editada y en su lugar quedará la original.', 'Volver a la original'))) return;
+          await send('POST', `/recipes/${id}/restore`);
+          await render();
+          say('Esta es la original.');
+        }),
+      }),
       r.canEdit && r.ingredients.length > 0 && (me.user.isAdmin || !r.nutrition) && el('button', { className: 'quiet', textContent: r.nutrition ? 'Recalcular calorías' : 'Calcular calorías', onclick: calculate }),
       r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
       r.sourceUrl && r.canEdit && !me.user.isAdmin && el('button', {
@@ -1194,7 +1212,7 @@ async function recipeScreen(id) {
         onclick: attempt(async () => {
           if (!(await ask('¿Volver a leer la receta?', r.edited
             ? 'Se sustituirá por una lectura nueva y perderás los cambios que has hecho a mano.'
-            : 'Se sustituirá por una lectura nueva del enlace original.', 'Volver a leer'))) return;
+            : 'Se sustituirá por una lectura nueva, también en los demás recetarios donde nadie la haya cambiado.', 'Volver a leer'))) return;
           await send('POST', `/recipes/${id}/reread`);
           location.hash = bookLink(r.cookbookId);
         }),
@@ -1280,6 +1298,8 @@ async function editScreen(id, bookId) {
     el('div', { className: 'top' }, iconLink('back', 'Volver sin guardar', back)),
     el('div', { className: 'narrow' },
       el('h1', { textContent: id ? 'Editar receta' : 'Nueva receta' }),
+      r.alsoIn?.length > 0 && el('p', { className: 'muted', textContent: `Solo cambiará en «${r.cookbookName}». En ${r.alsoIn.map((name) => `«${name}»`).join(', ')} seguirá como está.` }),
+      id && !r.edited && el('p', { className: 'muted', textContent: 'La original se guarda, por si quieres volver a ella.' }),
       el('form', {
         onsubmit: attempt(async () => {
           const recipe = {

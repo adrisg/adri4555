@@ -819,7 +819,7 @@ test('los administradores ven todas las recetas y los originales', async () => {
 
   const list = async () => (await admin('GET', '/admin/recipes')).body;
   const listed = (await list()).recipes.find((r) => r.id === id);
-  assert.deepEqual([listed.addedBy, listed.owner, listed.sourceUrl], ['ver-ana', 'ver-ana', url]);
+  assert.deepEqual([listed.places, listed.sourceUrl], [[{ addedBy: 'ver-ana', cookbookName: 'Mis recetas', owner: 'ver-ana' }], url]);
   assert.equal((await admin('GET', `/recipes/${id}`)).status, 404, 'no pasa a ser suya');
   assert.equal((await admin('DELETE', `/recipes/${id}`)).status, 404);
   assert.deepEqual((await admin('GET', `/admin/recipes/${id}`)).body.steps, AI_RECIPE.steps);
@@ -839,4 +839,82 @@ test('los administradores ven todas las recetas y los originales', async () => {
   assert.equal(original.uses, 0);
   assert.equal((await admin('GET', `/admin/originals/${original.id}`)).body.title, AI_RECIPE.title);
   assert.equal((await admin('GET', '/admin/recipes/999999')).status, 404);
+});
+
+test('la misma receta en varios recetarios, hasta que alguien la edita', async () => {
+  const boss = await newAdmin('mis-jefa');
+  const admin = (...args) => call(boss, ...args);
+  const [ana, luis] = await Promise.all(['mis-ana', 'mis-luis'].map(newAccount));
+  const url = 'https://blog.example/misma';
+  const { id } = await add(ana, { url });
+  const casa = (await ana('POST', '/cookbooks', { name: 'Casa' })).body.id;
+  const copy = (await ana('POST', `/recipes/${id}/copy`, { cookbookId: casa })).body;
+  const other = (await luis('POST', '/import', { url })).body.recipe;
+  const get = async (user, recipe) => (await user('GET', `/recipes/${recipe}`)).body;
+  const listed = async () => (await admin('GET', '/admin/recipes')).body.recipes.filter((r) => r.sourceUrl === url);
+
+  let [one, ...rest] = await listed();
+  assert.deepEqual([rest.length, one.places.length], [0, 3], 'sale una sola vez');
+  assert.deepEqual((await get(ana, id)).alsoIn, ['Casa'], 'sin decir los recetarios de otros');
+  assert.equal((await admin('GET', `/admin/recipes/${id}`)).body.places.length, 3);
+
+  // Calcular las calorías en una vale para todas.
+  db.setNutrition(id, null);
+  await ana('POST', `/recipes/${id}/nutrition`);
+  assert.equal((await get(luis, other.id)).nutrition.calories, 500);
+
+  // Al editar una, se separa y las demás siguen igual.
+  const edit = { title: 'A mi manera', summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: null, ingredients: ['Sal'], steps: ['Sala.'], utensils: [], notes: '' };
+  await ana('PUT', `/recipes/${copy.id}`, edit);
+  assert.equal((await get(ana, id)).title, AI_RECIPE.title);
+  assert.deepEqual((await get(ana, copy.id)).alsoIn, []);
+  [one, ...rest] = await listed();
+  assert.deepEqual([rest.length, one.title, one.places.length, one.versions.map((v) => v.title)], [0, AI_RECIPE.title, 2, ['A mi manera']], 'la editada cuelga de la original');
+  assert.deepEqual((await admin('GET', `/admin/recipes/${id}`)).body.versions.map((v) => v.id), [copy.id]);
+
+  // Releer cambia las que nadie ha tocado, y respeta la editada.
+  db.setNutrition(id, null);
+  await admin('POST', `/admin/recipes/${id}/reread`);
+  await queue.idle();
+  assert.equal((await get(luis, other.id)).same, (await get(ana, id)).same);
+  assert.notEqual((await get(luis, other.id)).nutrition, null);
+  assert.equal((await get(ana, copy.id)).title, 'A mi manera');
+  // Releer la editada la vuelve a unir a las demás.
+  await admin('POST', `/admin/recipes/${copy.id}/reread`);
+  await queue.idle();
+  [one, ...rest] = await listed();
+  assert.deepEqual([rest.length, one.places.length], [0, 3]);
+
+  // Borrar una no borra las otras.
+  await ana('DELETE', `/recipes/${id}`);
+  assert.equal((await get(luis, other.id)).title, AI_RECIPE.title);
+});
+
+test('volver de una versión editada a la original', async () => {
+  const [ana, luis] = await Promise.all(['vol-ana', 'vol-luis'].map(newAccount));
+  const book = (await ana('GET', '/me')).body.cookbooks[0].id;
+  const edit = (title) => ({ title, summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: null, ingredients: ['Sal'], steps: ['Sala.'], utensils: [], notes: '' });
+  const get = async (id) => (await ana('GET', `/recipes/${id}`)).body;
+  // Escrita a mano: se guarda como estaba antes del primer cambio, aunque se edite varias veces.
+  const { id } = (await ana('POST', `/cookbooks/${book}/recipes`, edit('Primera'))).body;
+  assert.equal((await get(id)).originalTitle, null);
+  assert.equal((await ana('POST', `/recipes/${id}/restore`)).status, 400, 'sin editar no hay a qué volver');
+  await ana('PUT', `/recipes/${id}`, edit('Segunda'));
+  await ana('PUT', `/recipes/${id}`, edit('Tercera'));
+  assert.equal((await get(id)).originalTitle, 'Primera');
+  assert.equal((await luis('POST', `/recipes/${id}/restore`)).status, 404);
+  assert.equal((await ana('POST', `/recipes/${id}/restore`)).status, 200);
+  const back = await get(id);
+  assert.deepEqual([back.title, back.originalTitle, back.edited], ['Primera', null, undefined]);
+
+  // De un enlace: vuelve a ser la misma que la de los demás, con lo último que se haya leído.
+  const url = 'https://blog.example/volver';
+  const mine = await add(ana, { url });
+  const theirs = (await luis('POST', '/import', { url })).body.recipe;
+  await ana('PUT', `/recipes/${mine.id}`, edit('Mía'));
+  db.rereadRecipe(theirs.id, { ...AI_RECIPE, title: 'Releída' });
+  assert.equal((await get(mine.id)).title, 'Mía');
+  await ana('POST', `/recipes/${mine.id}/restore`);
+  const restored = await get(mine.id);
+  assert.deepEqual([restored.title, restored.same], ['Releída', db.anyRecipe(theirs.id).same]);
 });

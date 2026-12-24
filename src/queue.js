@@ -20,7 +20,7 @@ export function createQueue({ db, importer }) {
         if (old?.sourceUrl) {
           const fresh = await importer.readLink(old.sourceUrl, '', progress);
           if (isWanted()) {
-            db.updateRecipe(old.id, { ...fresh, image: fresh.image ?? old.image });
+            db.rereadRecipe(old.id, { ...fresh, image: fresh.image ?? old.image });
             if (!job.payload.free) db.countRead(job.userId);
           }
         }
