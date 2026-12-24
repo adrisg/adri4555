@@ -19,7 +19,7 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 ## Cuentas y recetarios
 
 - La primera instalación crea el administrador `recipe` y muestra su contraseña una sola vez, en la consola. El nombre y la contraseña se cambian en la app, en **Cuenta**.
-- Los administradores invitan desde **Cuenta** con un código o un enlace. Cada invitación sirve para una cuenta y caduca a los 7 días. Invita solo a quien quieras dejar entrar: el gasto de IA de todas las cuentas va a tu clave.
+- Los administradores invitan desde **Cuenta → Usuarios** con un código o un enlace. Cada invitación sirve para una cuenta y caduca a los 7 días. Invita solo a quien quieras dejar entrar: el gasto de IA de todas las cuentas va a tu clave.
 - También pueden crear usuarios directamente y nombrar a otros administradores.
 - De las contraseñas, invitaciones y sesiones solo se guarda el hash. Las recetas se guardan sin cifrar.
 - Cada cuenta tiene un recetario privado, **Mis recetas**. Ahí llega todo lo que compartes desde otras apps.

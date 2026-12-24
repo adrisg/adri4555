@@ -433,7 +433,7 @@ async function openInvitation() {
     el('button', { className: 'quiet close', textContent: 'Cerrar', onclick: () => sheet.close() }),
   );
   sheet.addEventListener('close', attempt(async () => {
-    if (location.hash === '#/cuenta') await render();
+    if (location.hash === '#/usuarios') await render();
   }));
 }
 
@@ -496,41 +496,62 @@ function updateSection(first) {
   return box;
 }
 
-async function accountScreen() {
-  const { username, isAdmin } = me.user;
-  const [users, invitations, { update }, { limit }] = isAdmin ? await Promise.all([api('/users'), api('/invitations'), api('/update'), api('/reads')]) : [[], [], {}, {}];
+// Los administradores tienen dos pestañas: lo suyo y los usuarios.
+function accountTabs(page) {
+  if (!me.user.isAdmin) return null;
+  const tab = (label, target) => {
+    const link = el('a', { className: 'button', href: `#/${target}`, textContent: label });
+    if (target === page) link.setAttribute('aria-current', 'page');
+    return link;
+  };
+  const tabs = el('nav', { className: 'views two' }, tab('Mi cuenta', 'cuenta'), tab('Usuarios', 'usuarios'));
+  tabs.setAttribute('aria-label', 'Cuenta');
+  return tabs;
+}
+
+async function usersScreen() {
+  const [users, invitations, { limit }] = await Promise.all([api('/users'), api('/invitations'), api('/reads')]);
   const date = (ms) => new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'long' });
   return [
     el('div', { className: 'narrow' },
+      accountTabs('usuarios'),
+      el('h1', { textContent: 'Usuarios' }),
+      el('ul', { className: 'people' }, users.map((u) => el('li', {},
+        cover(u.username),
+        el('span', {}, u.username + (u.isAdmin ? ' (administrador)' : ''), el('small', { className: 'muted', textContent: readsOf(u.reads) })),
+        !u.isAdmin && el('button', { className: 'quiet', textContent: 'Gestionar', onclick: () => openUser(u, limit) }),
+      ))),
+      invitations.length > 0 && el('h2', { textContent: 'Invitaciones sin usar' }),
+      invitations.length > 0 && el('ul', { className: 'people' }, invitations.map((i) => el('li', {},
+        el('span', { textContent: `De ${i.createdBy}, caduca el ${date(i.expiresAt)}` }),
+        el('button', {
+          className: 'quiet',
+          textContent: 'Anular',
+          onclick: attempt(async () => {
+            await send('DELETE', `/invitations/${i.id}`);
+            await render();
+          }),
+        }),
+      ))),
+      el('div', { className: 'manage' },
+        el('button', { onclick: attempt(openInvitation) }, icon('plus'), 'Invitar'),
+        el('button', { className: 'quiet', textContent: 'Crear usuario', onclick: openNewUser }),
+        el('button', { className: 'quiet', textContent: `Límite por defecto: ${limit} al mes`, onclick: () => openDefaultReads(limit) }),
+      ),
+    ),
+  ];
+}
+
+async function accountScreen() {
+  const { username, isAdmin } = me.user;
+  const { update } = isAdmin ? await api('/update') : {};
+  return [
+    el('div', { className: 'narrow' },
+      accountTabs('cuenta'),
       el('h1', { textContent: username }),
       isAdmin && el('p', { className: 'muted', textContent: 'Administrador' }),
       el('p', { textContent: 'Para que te añadan a un recetario, di este nombre de usuario.' }),
       !isAdmin && el('p', { textContent: readsLeft() }),
-      isAdmin && el('section', {},
-        el('h2', { textContent: 'Usuarios' }),
-        el('ul', { className: 'people' }, users.map((u) => el('li', {},
-          cover(u.username),
-          el('span', {}, u.username + (u.isAdmin ? ' (administrador)' : ''), el('small', { className: 'muted', textContent: readsOf(u.reads) })),
-          !u.isAdmin && el('button', { className: 'quiet', textContent: 'Gestionar', onclick: () => openUser(u, limit) }),
-        ))),
-        invitations.length > 0 && el('h2', { textContent: 'Invitaciones sin usar' }),
-        invitations.length > 0 && el('ul', { className: 'people' }, invitations.map((i) => el('li', {},
-          el('span', { textContent: `De ${i.createdBy}, caduca el ${date(i.expiresAt)}` }),
-          el('button', {
-            className: 'quiet',
-            textContent: 'Anular',
-            onclick: attempt(async () => {
-              await send('DELETE', `/invitations/${i.id}`);
-              await render();
-            }),
-          }),
-        ))),
-        el('div', { className: 'manage' },
-          el('button', { onclick: attempt(openInvitation) }, icon('plus'), 'Invitar'),
-          el('button', { className: 'quiet', textContent: 'Crear usuario', onclick: openNewUser }),
-          el('button', { className: 'quiet', textContent: `Límite por defecto: ${limit} al mes`, onclick: () => openDefaultReads(limit) }),
-        ),
-      ),
       update && updateSection(update),
       el('div', { className: 'manage' },
         el('button', { className: 'quiet', textContent: 'Cambiar nombre', onclick: openUsername }),
@@ -1617,7 +1638,7 @@ function showBar(page) {
     if (active) link.setAttribute('aria-current', 'page');
     return link;
   };
-  const account = tab('user', 'Cuenta', '#/cuenta', page === 'cuenta');
+  const account = tab('user', 'Cuenta', '#/cuenta', ['cuenta', 'usuarios'].includes(page));
   if (me.updateAvailable) {
     account.classList.add('news-dot');
     account.setAttribute('aria-label', 'Cuenta: hay una versión nueva');
@@ -1654,6 +1675,7 @@ async function render() {
     else if (page === 'nueva') nodes = await editScreen(null, id);
     else if (page === 'receta') nodes = await recipeScreen(id);
     else if (page === 'cuenta') nodes = await accountScreen();
+    else if (page === 'usuarios') nodes = await usersScreen();
     else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
     else if (page === 'calendario' && sub === 'ajustes') nodes = await calendarSettingsScreen(id);
     else if (page === 'calendario') nodes = await calendarScreen(id);
