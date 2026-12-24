@@ -1,10 +1,10 @@
-const SHELL = 'app-v4';
+const SHELL = 'app-v5';
 const SHARED = 'compartido';
 const FILES = ['/', '/app.js', '/style.css', '/manifest.webmanifest', '/icon-192.png', '/bricolage.woff2'];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
-  event.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)));
+  event.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
 });
 
 self.addEventListener('activate', (event) => {
@@ -22,8 +22,8 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method === 'POST' && url.pathname === '/compartir') {
     event.respondWith(receiveShare(event.request));
   } else if (event.request.method === 'GET' && FILES.includes(url.pathname)) {
-    // Primero la red, para tener siempre la última versión; sin conexión, la copia guardada.
-    event.respondWith(fetch(event.request).catch(() => caches.match(url.pathname)));
+    // Primero la red, aunque un nginx intermedio haya dicho al móvil que guarde los archivos durante horas; sin conexión, la copia guardada.
+    event.respondWith(fetch(event.request, { cache: 'no-cache' }).catch(() => caches.match(url.pathname)));
   }
 });
 
