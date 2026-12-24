@@ -259,7 +259,22 @@ export function openDb(path) {
       const row = get('SELECT data FROM originals WHERE url = ?', url);
       return row && JSON.parse(row.data);
     },
-    saveOriginal: (url, recipe) => run('INSERT OR REPLACE INTO originals VALUES (?, ?)', url, JSON.stringify(recipe)),
+    saveOriginal: (url, recipe) => run('INSERT INTO originals VALUES (?, ?) ON CONFLICT (url) DO UPDATE SET data = excluded.data', url, JSON.stringify(recipe)),
+    // Todo lo del servidor, sin mirar de quién es: solo para administradores.
+    everyRecipe: () =>
+      all(`SELECT r.id, json_extract(r.data, '$.title') AS title, json_extract(r.data, '$.image') AS image, r.source_url AS sourceUrl,
+             u.username AS addedBy, c.name AS cookbookName, o.username AS owner
+           FROM recipes r JOIN cookbooks c ON c.id = r.cookbook_id JOIN users o ON o.id = c.owner_id LEFT JOIN users u ON u.id = r.added_by
+           ORDER BY r.id DESC`),
+    anyRecipe: (id) => toRecipe(get(`${RECIPES} WHERE r.id = ?`, id)),
+    originals: () =>
+      all(`SELECT rowid AS id, json_extract(data, '$.title') AS title, json_extract(data, '$.image') AS image, url AS sourceUrl,
+             (SELECT count(*) FROM recipes WHERE source_url = url) AS uses
+           FROM originals ORDER BY rowid DESC`),
+    originalById(id) {
+      const row = get('SELECT url, data FROM originals WHERE rowid = ?', id);
+      return row && { ...JSON.parse(row.data), sourceUrl: row.url };
+    },
     requestReread: (recipeId, userId) => run('INSERT OR IGNORE INTO reread_requests (recipe_id, user_id) VALUES (?, ?)', recipeId, userId),
     hasRereadRequest: (recipeId) => Boolean(get('SELECT 1 FROM reread_requests WHERE recipe_id = ?', recipeId)),
     rereadRequests: () =>

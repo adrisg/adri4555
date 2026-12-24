@@ -115,7 +115,9 @@ legend { padding: 0; font-weight: 600; }
 
 /* Calendario */
 .views { display: grid; grid-template-columns: repeat(4, 1fr); max-width: 44rem; margin-bottom: 1rem; padding: .25rem; border-radius: 99rem; background: var(--soft); }
-.views.three { grid-template-columns: repeat(3, 1fr); margin-bottom: 1.5rem; }
+.views.account-tabs { grid-template-columns: repeat(4, auto); margin-bottom: 1.5rem; }
+@media (max-width: 24rem) { .account-tabs .button { font-size: .85rem; } }
+.views.two { grid-template-columns: repeat(2, 1fr); margin-top: 1rem; }
 .views button, .views .button { min-width: 0; min-height: 2.75rem; padding: .25rem; background: none; color: var(--muted); }
 .views [aria-pressed=true], .views [aria-current] { background: var(--text); color: var(--bg); }
 .week-nav { display: flex; align-items: center; gap: .5rem; max-width: 44rem; margin-bottom: .75rem; }

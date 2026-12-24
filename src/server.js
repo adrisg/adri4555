@@ -152,8 +152,17 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
 
   function requireLinked(id, user) {
     const recipe = requireEditable(id, user);
-    if (!recipe.sourceUrl) throw new UserError(400, 'Esta receta no viene de un enlace. Compártela otra vez.');
+    if (!recipe.sourceUrl) throw new UserError(400, NO_LINK);
     return recipe;
+  }
+  function requireAny(recipe) {
+    if (!recipe) throw new UserError(404, 'No encuentro esa receta.');
+    return recipe;
+  }
+  // Si alguien había pedido releerla, ya está hecho.
+  function attended(recipeId) {
+    const request = db.rereadRequests().find((q) => q.recipeId === recipeId);
+    if (request) db.removeRereadRequest(request.id);
   }
   function reread({ id, cookbookId, title, image }, userId, payload) {
     if (db.jobs(userId).some((j) => j.recipeId === id && j.status !== 'failed')) return;
@@ -477,11 +486,31 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       const recipe = requireLinked(id, user);
       requireAdmin(user);
       reread(recipe, user.id);
-      const request = db.rereadRequests().find((q) => q.recipeId === recipe.id);
-      if (request) db.removeRereadRequest(request.id); // Ya está atendida.
+      attended(recipe.id);
     }],
     ['POST', '/recipes/:id/reread-request', ({ user, ids: [id] }) => {
       db.requestReread(requireLinked(id, user).id, user.id);
+    }],
+    // Los administradores lo ven todo, pero desde aquí no cambian ni borran las recetas de otros.
+    ['GET', '/admin/recipes', ({ user }) => {
+      requireAdmin(user);
+      return { recipes: db.everyRecipe(), originals: db.originals() };
+    }],
+    ['GET', '/admin/recipes/:id', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      return requireAny(db.anyRecipe(Number(id)));
+    }],
+    ['GET', '/admin/originals/:id', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      return requireAny(db.originalById(Number(id)));
+    }],
+    ['POST', '/admin/recipes/:id/reread', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      const recipe = requireAny(db.anyRecipe(Number(id)));
+      if (!recipe.sourceUrl) throw new UserError(400, NO_LINK);
+      // Se lee en nombre de quien tiene el recetario, que siempre pertenece a él, sin gastarle lecturas.
+      reread(recipe, recipe.cookbookOwnerId, { free: true });
+      attended(recipe.id);
     }],
     ['GET', '/requests', ({ user }) => {
       requireAdmin(user);
@@ -558,6 +587,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
   });
 }
 
+const NO_LINK = 'Esta receta no viene de un enlace. Compártela otra vez.';
 const escapeHtml = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function json(res, status, body) {

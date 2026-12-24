@@ -569,9 +569,80 @@ function accountTabs(page) {
     app.classList.add('news-dot');
     app.setAttribute('aria-label', 'App, hay una versión nueva');
   }
-  const tabs = el('nav', { className: 'views three' }, tab('Mi cuenta', 'cuenta'), users, app);
+  const tabs = el('nav', { className: 'views account-tabs' }, tab('Mi cuenta', 'cuenta'), users, tab('Recetas', 'todas'), app);
   tabs.setAttribute('aria-label', 'Cuenta');
   return tabs;
+}
+
+// Todas las recetas del servidor. Se recuerda lo buscado al volver de una receta.
+const every = { originals: false, text: '' };
+async function everyScreen() {
+  const all = await api('/admin/recipes');
+  const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const list = el('ul', { className: 'grid' });
+  const none = el('p', { className: 'muted' });
+  const about = el('p', { className: 'muted' });
+  const search = el('input', { type: 'search', value: every.text, placeholder: 'Buscar por nombre, usuario o web' });
+  search.setAttribute('aria-label', 'Buscar en todas las recetas');
+  const detail = (r) => {
+    if (every.originals) return r.uses ? `En ${r.uses} ${r.uses === 1 ? 'recetario' : 'recetarios'}` : 'Ya no está en ningún recetario';
+    return [r.addedBy ?? 'Cuenta borrada', r.owner === r.addedBy ? r.cookbookName : `${r.cookbookName}, de ${r.owner}`].join(' · ');
+  };
+  const choice = (label, originals) => {
+    const button = el('button', { textContent: label, onclick: () => { every.originals = originals; fill(); } });
+    return { button, originals };
+  };
+  const choices = [choice(`En recetarios (${all.recipes.length})`, false), choice(`Originales (${all.originals.length})`, true)];
+  function fill() {
+    for (const { button, originals } of choices) button.setAttribute('aria-pressed', String(originals === every.originals));
+    about.textContent = every.originals
+      ? 'Lo que se leyó de cada enlace, tal cual. Se conserva aunque la receta se edite o se borre.'
+      : 'Las recetas de todas las cuentas. Puedes verlas, pero solo las cambia quien puede editarlas.';
+    const words = plain(every.text).split(/\s+/).filter(Boolean);
+    const items = every.originals ? all.originals : all.recipes;
+    const found = items.filter((r) => {
+      const text = plain([r.title, r.addedBy, r.owner, r.cookbookName, r.sourceUrl].filter(Boolean).join(' '));
+      return words.every((w) => text.includes(w));
+    });
+    none.hidden = found.length > 0;
+    none.textContent = items.length ? 'Nada coincide con la búsqueda.' : 'Todavía no hay ninguna.';
+    list.replaceChildren(...found.map((r) => el('li', {},
+      el('a', { className: 'card', href: `#/todas/${r.id}${every.originals ? '/original' : ''}` },
+        cover(r.title, r.image), el('strong', { textContent: r.title }), el('span', { className: 'muted', textContent: detail(r) })))));
+  }
+  search.addEventListener('input', () => { every.text = search.value; fill(); });
+  fill();
+  return [
+    el('div', { className: 'narrow' }, accountTabs('todas'), el('h1', { textContent: 'Todas las recetas' })),
+    el('div', { className: 'views two' }, choices.map(({ button }) => button)),
+    about,
+    el('div', { className: 'search' }, icon('search'), search),
+    none,
+    list,
+  ];
+}
+
+async function everyRecipeScreen(id, original) {
+  const r = await api(`/admin/${original ? 'originals' : 'recipes'}/${id}`);
+  return recipeArticle(r,
+    el('div', { className: 'top' },
+      iconLink('back', 'Volver a todas las recetas', '#/todas'),
+      el('span', { className: 'spacer' }),
+      original && el('button', { className: 'quiet', textContent: 'Guardar en mis recetas', onclick: attempt(() => importRecipe({ url: r.sourceUrl })) }),
+    ),
+    el('div', { className: 'manage' },
+      r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
+      !original && r.sourceUrl && el('button', {
+        className: 'quiet',
+        textContent: 'Volver a leer',
+        onclick: attempt(async () => {
+          if (!(await ask('¿Volver a leer la receta?', `Se sustituirá en «${r.cookbookName}» por una lectura nueva${r.edited ? ', y se perderán los cambios hechos a mano' : ''}.`, 'Volver a leer'))) return;
+          await send('POST', `/admin/recipes/${id}/reread`);
+          say('Se está leyendo. Tardará un poco en cambiar.');
+        }),
+      }),
+    ),
+  );
 }
 
 async function usersScreen() {
@@ -1774,7 +1845,7 @@ function showBar(page) {
     if (active) link.setAttribute('aria-current', 'page');
     return link;
   };
-  const account = tab('user', 'Cuenta', '#/cuenta', ['cuenta', 'usuarios', 'app'].includes(page));
+  const account = tab('user', 'Cuenta', '#/cuenta', ['cuenta', 'usuarios', 'todas', 'app'].includes(page));
   if (me.updateAvailable || me.requests) {
     account.classList.add('news-dot');
     account.setAttribute('aria-label', `Cuenta: ${me.requests ? 'hay peticiones' : 'hay una versión nueva'}`);
@@ -1820,6 +1891,7 @@ async function render() {
     else if (page === 'cuenta') nodes = accountScreen();
     else if (page === 'app') nodes = await appScreen();
     else if (page === 'usuarios') nodes = await usersScreen();
+    else if (page === 'todas') nodes = id ? await everyRecipeScreen(id, sub === 'original') : await everyScreen();
     else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
     else if (page === 'calendario' && sub === 'ajustes') nodes = await calendarSettingsScreen(id);
     else if (page === 'calendario') nodes = await calendarScreen(id);
@@ -1844,7 +1916,7 @@ async function render() {
   if (mine !== turn) return false;
   const update = () => {
     view.replaceChildren(...nodes.filter(Boolean));
-    if (me) showBar(page);
+    if (me) showBar(page === 'todas' && id ? 'receta' : page);
     else bar.hidden = true;
     scrollTo(0, 0);
   };

@@ -807,3 +807,36 @@ test('cada enlace se lee una vez y solo los administradores lo vuelven a leer', 
   assert.equal((await ana('POST', `/recipes/${back.id}/nutrition`)).status, 200);
   assert.equal((await ana('POST', `/recipes/${back.id}/nutrition`)).status, 403);
 });
+
+test('los administradores ven todas las recetas y los originales', async () => {
+  const boss = await newAdmin('ver-jefa');
+  const admin = (...args) => call(boss, ...args);
+  const ana = await newAccount('ver-ana');
+  const url = 'https://blog.example/de-ana';
+  const { id } = await add(ana, { url });
+  for (const path of ['/admin/recipes', `/admin/recipes/${id}`, '/admin/originals/1']) assert.equal((await ana('GET', path)).status, 403, path);
+  assert.equal((await ana('POST', `/admin/recipes/${id}/reread`)).status, 403);
+
+  const list = async () => (await admin('GET', '/admin/recipes')).body;
+  const listed = (await list()).recipes.find((r) => r.id === id);
+  assert.deepEqual([listed.addedBy, listed.owner, listed.sourceUrl], ['ver-ana', 'ver-ana', url]);
+  assert.equal((await admin('GET', `/recipes/${id}`)).status, 404, 'no pasa a ser suya');
+  assert.equal((await admin('DELETE', `/recipes/${id}`)).status, 404);
+  assert.deepEqual((await admin('GET', `/admin/recipes/${id}`)).body.steps, AI_RECIPE.steps);
+
+  const recipe = { title: 'Cambiada', summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: null, ingredients: ['Sal'], steps: ['Sala.'], utensils: [], notes: '' };
+  await ana('PUT', `/recipes/${id}`, recipe);
+  await ana('POST', `/recipes/${id}/reread-request`);
+  const { left } = (await ana('GET', '/me')).body.reads;
+  assert.equal((await admin('POST', `/admin/recipes/${id}/reread`)).status, 200);
+  await queue.idle();
+  const after = (await ana('GET', `/recipes/${id}`)).body;
+  assert.deepEqual([after.title, after.rereadRequested], [AI_RECIPE.title, false]);
+  assert.equal((await ana('GET', '/me')).body.reads.left, left);
+
+  await ana('DELETE', `/recipes/${id}`);
+  const original = (await list()).originals.find((o) => o.sourceUrl === url);
+  assert.equal(original.uses, 0);
+  assert.equal((await admin('GET', `/admin/originals/${original.id}`)).body.title, AI_RECIPE.title);
+  assert.equal((await admin('GET', '/admin/recipes/999999')).status, 404);
+});
