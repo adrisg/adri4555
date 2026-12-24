@@ -8,7 +8,7 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 - **Vídeos de YouTube, TikTok, Instagram y Facebook:** se leen la descripción, los subtítulos y los comentarios del autor, según lo que permita cada web. Instagram y Facebook a menudo exigen iniciar sesión: en ese caso, comparte capturas. En los de hasta 5 minutos, además, se miran los fotogramas y, si no hay subtítulos, se transcribe el audio en tu propio servidor. Cada receta indica de dónde se ha leído.
 - **Textos y fotos:** los lee la IA.
 - **Cola de lectura:** lo compartido aparece al momento con su miniatura y se lee en segundo plano, de una en una.
-- **Calendario:** planifica las comidas de la semana con recetas o texto libre, y compártelo. Se eligen cuántas comidas hay al día, su nombre y su orden.
+- **Calendario:** planifica las comidas de la semana con recetas o texto libre, y compártelo. Los administradores del calendario deciden qué se come y los demás reaccionan. Se eligen cuántas comidas hay al día, su nombre y su orden.
 - **Utensilios:** filtros para encontrar recetas por horno, airfryer, sartén y otros.
 - **Editar:** cada receta la puede corregir quien la añadió o quien creó el recetario.
 - **Volver a leer:** en cada receta que viene de un enlace, repite la lectura.

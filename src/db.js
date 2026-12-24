@@ -1,11 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { createHash } from 'node:crypto';
 import { CALENDAR_TABLES, createCalendars } from './calendars.js';
 import { detectUtensils, fold } from './utensils.js';
 
 // Texto por el que se busca una receta.
 const searchText = (recipe) => fold([recipe.title, ...recipe.ingredients, ...(recipe.utensils ?? [])].join('\n'));
+
+const PHOTO_PATH = '/api/photos/';
 
 export function openDb(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -65,6 +68,8 @@ export function openDb(path) {
   `);
 
   db.exec(CALENDAR_TABLES);
+  // Fotos puestas a mano. Su id es el hash del contenido, así que las copias de una receta comparten la misma.
+  db.exec('CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, data BLOB NOT NULL)');
 
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
@@ -84,6 +89,13 @@ export function openDb(path) {
       throw err;
     }
   }
+
+  if (!all('PRAGMA table_info(calendar_members)').some((c) => c.name === 'is_admin')) {
+    db.exec('ALTER TABLE calendar_members ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
+  }
+  // Las fotos que ya no usa ninguna receta se limpian al arrancar.
+  db.exec(`DELETE FROM photos WHERE '${PHOTO_PATH}' || id NOT IN (
+    SELECT json_extract(data, '$.image') FROM recipes WHERE json_extract(data, '$.image') IS NOT NULL)`);
 
   // Las recetas anteriores a los utensilios los reciben según lo que dicen sus pasos.
   for (const row of all("SELECT id, data FROM recipes WHERE json_type(data, '$.utensils') IS NULL")) {
@@ -211,6 +223,12 @@ export function openDb(path) {
       );
       return toRecipe(get(`${RECIPES} WHERE r.id = ?`, lastInsertRowid));
     },
+    addPhoto(data) {
+      const id = createHash('sha256').update(data).digest('hex');
+      run('INSERT OR IGNORE INTO photos VALUES (?, ?)', id, data);
+      return PHOTO_PATH + id;
+    },
+    photo: (id) => get('SELECT data FROM photos WHERE id = ?', id)?.data,
     removeRecipe: (id) => run('DELETE FROM recipes WHERE id = ?', id),
 
     // Cola de lectura

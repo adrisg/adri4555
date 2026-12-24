@@ -21,6 +21,7 @@ const ICONS = {
   close: 'M6 6l12 12M18 6L6 18',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5',
   calendar: 'M4 6h16v14H4zM4 10.500h16M8 3.500v4M16 3.500v4',
+  pencil: 'M4 20l1-4L16 5l3 3L8 19z',
   settings: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4.500v5M8 14.500v5',
   up: 'M6 15l6-6 6 6',
   down: 'M6 9l6 6 6-6',
@@ -156,14 +157,14 @@ function go(hash) {
 }
 
 // Las fotos del móvil son enormes: reducirlas ahorra datos y coste.
-async function shrink(blob) {
+async function shrink(blob, size = 1568) {
   let bitmap;
   try {
     bitmap = await createImageBitmap(blob);
   } catch {
     throw new Error('No se puede abrir esa imagen. Prueba con una captura de pantalla.');
   }
-  const scale = Math.min(1, 1568 / Math.max(bitmap.width, bitmap.height));
+  const scale = Math.min(1, size / Math.max(bitmap.width, bitmap.height));
   const canvas = el('canvas', { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
   canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
@@ -227,13 +228,14 @@ function openAdd() {
   photo.addEventListener('change', () => {
     if (photo.files.length) submit(async () => ({ images: await Promise.all([...photo.files].slice(0, 5).map(shrink)) }));
   });
+  const write = el('button', { type: 'button', className: 'quiet', onclick: () => { location.hash = `#/nueva/${target.value}`; sheet.close(); } }, icon('pencil'), 'Escribirla a mano');
   const form = el('form', {
     onsubmit: (event) => {
       event.preventDefault();
       if (text.value.trim()) submit(async () => ({ text: text.value }));
       else text.focus();
     },
-  }, text, cookbooks.length > 1 && el('label', {}, 'Guardar en', target), problem, read, pick, photo);
+  }, text, cookbooks.length > 1 && el('label', {}, 'Guardar en', target), problem, read, pick, write, photo);
   const sheet = openSheet('Añadir receta', form);
 }
 
@@ -559,10 +561,12 @@ function openNewCookbook() {
 // Gente de un recetario o de un calendario. kind es su nombre con artículo: «el recetario».
 function peopleSection(path, group, kind, leaveHash) {
   const isOwner = group.ownerId === me.user.id;
+  const manages = group.canManage ?? isOwner;
+  const roleOf = (m) => (m.id === group.ownerId ? ` (creó ${kind})` : m.isAdmin ? ' (administrador)' : '');
   const username = field('Nombre de usuario', { autocapitalize: 'none', autocomplete: 'off' });
   const of = kind.replace(/^el /, 'del ');
   return [
-    isOwner && el('form', {
+    manages && el('form', {
       onsubmit: attempt(async () => {
         await send('POST', `${path}/members`, { username: username.input.value });
         await render();
@@ -572,8 +576,16 @@ function peopleSection(path, group, kind, leaveHash) {
     el('ul', { className: 'people' },
       group.members.map((m) => el('li', {},
         cover(m.username),
-        el('span', { textContent: m.username + (m.id === group.ownerId ? ` (creó ${kind})` : '') }),
-        isOwner && m.id !== me.user.id && el('button', {
+        el('span', { textContent: m.username + roleOf(m) }),
+        isOwner && m.id !== me.user.id && m.isAdmin !== undefined && el('button', {
+          className: 'quiet',
+          textContent: m.isAdmin ? 'Quitar admin' : 'Hacer admin',
+          onclick: attempt(async () => {
+            await send('PUT', `${path}/members/${m.id}`, { isAdmin: !m.isAdmin });
+            await render();
+          }),
+        }),
+        manages && ![me.user.id, group.ownerId].includes(m.id) && (isOwner || !m.isAdmin) && el('button', {
           className: 'quiet',
           textContent: 'Quitar',
           onclick: attempt(async () => {
@@ -938,9 +950,13 @@ async function recipeScreen(id) {
   ];
 }
 
-async function editScreen(id) {
-  const r = await api(`/recipes/${id}`);
-  const back = `#/receta/${id}`;
+const EMPTY_RECIPE = { title: '', ingredients: [], steps: [], utensils: [], image: null };
+
+// Sin id, escribe una receta nueva en el recetario indicado.
+async function editScreen(id, bookId) {
+  const r = id ? await api(`/recipes/${id}`) : EMPTY_RECIPE;
+  const book = me.cookbooks.find((b) => b.id === Number(bookId)) ?? me.cookbooks[0];
+  const back = id ? `#/receta/${id}` : bookLink(book.id);
   const area = (label, value, rows, hint) => {
     const input = el('textarea', { rows, value });
     return { input, row: el('label', {}, label, hint && el('span', { className: 'hint', textContent: hint }), input) };
@@ -962,13 +978,30 @@ async function editScreen(id) {
   const utensils = me.utensils.map((name) => el('input', { type: 'checkbox', value: name, checked: r.utensils?.includes(name) ?? false }));
   const notes = area('Notas', r.notes ?? '', 3);
 
+  let photo; // undefined deja la que hay, null la quita.
+  const file = el('input', { type: 'file', accept: 'image/*', hidden: true });
+  const preview = el('div', { className: 'photo' });
+  const showPhoto = (image) => preview.replaceChildren(...[
+    image && cover(title.input.value || '?', image),
+    el('button', { type: 'button', className: 'quiet', onclick: () => file.click() }, icon('camera'), image ? 'Cambiar foto' : 'Poner una foto'),
+    image && el('button', { type: 'button', className: 'quiet', textContent: 'Quitar foto', onclick: () => { photo = null; showPhoto(null); } }),
+  ].filter(Boolean));
+  file.addEventListener('change', attempt(async () => {
+    if (!file.files.length) return;
+    const { mediaType, data } = await shrink(file.files[0], 1200);
+    photo = data;
+    file.value = '';
+    showPhoto(`data:${mediaType};base64,${data}`);
+  }));
+  showPhoto(r.image);
+
   return [
     el('div', { className: 'top' }, iconLink('back', 'Volver sin guardar', back)),
     el('div', { className: 'narrow' },
-      el('h1', { textContent: 'Editar receta' }),
+      el('h1', { textContent: id ? 'Editar receta' : 'Nueva receta' }),
       el('form', {
         onsubmit: attempt(async () => {
-          await send('PUT', `/recipes/${id}`, {
+          const recipe = {
             title: title.input.value,
             summary: summary.input.value,
             servings: servings.input.value,
@@ -979,17 +1012,19 @@ async function editScreen(id) {
             steps: split(steps.input.value),
             utensils: utensils.filter((u) => u.checked).map((u) => u.value),
             notes: notes.input.value,
-          });
-          location.replace(back);
-          say('Cambios guardados.');
+            photo,
+          };
+          const saved = id ? await send('PUT', `/recipes/${id}`, recipe) : await send('POST', `/cookbooks/${book.id}/recipes`, recipe);
+          location.replace(id ? back : `#/receta/${saved.id}`);
+          say(id ? 'Cambios guardados.' : `Receta guardada en «${book.name}».`);
         }),
       },
-      title.row, ingredients.row, steps.row, summary.row, servings.row,
+      title.row, preview, file, ingredients.row, steps.row, summary.row, servings.row,
       el('div', { className: 'times' }, prep.row, cook.row, total.row),
       el('fieldset', {}, el('legend', { textContent: 'Utensilios' }),
         el('div', { className: 'chips' }, utensils.map((u) => el('label', { className: 'chip' }, u, u.value)))),
       notes.row,
-      el('button', { textContent: 'Guardar cambios' }),
+      el('button', { textContent: id ? 'Guardar cambios' : 'Guardar receta' }),
       el('a', { className: 'button quiet', href: back, textContent: 'Cancelar' })),
     ),
   ];
@@ -1012,8 +1047,34 @@ function addDays(day, n) {
 const mondayOf = (day) => addDays(day, -((dateOf(day).getDay() + 6) % 7));
 const showDay = (day, options) => dateOf(day).toLocaleDateString('es', options);
 
-let shownWeek = null; // Se conserva al abrir una receta y volver.
+// El día y la vista se conservan al abrir una receta y volver.
+let shownDay = null;
+let shownView = null;
+const VIEWS = { dia: 'Día', semana: 'Semana', agenda: 'Agenda', mes: 'Mes' };
+const AGENDA_DAYS = 14;
+const viewKey = () => `calendario-vista-${me.user.id}`; // Cada cuenta elige la suya.
+
+function shownRange() {
+  if (shownView === 'agenda') return { from: shownDay, to: addDays(shownDay, AGENDA_DAYS - 1) };
+  if (shownView === 'mes') {
+    const from = `${shownDay.slice(0, 7)}-01`;
+    const last = dateOf(from);
+    last.setMonth(last.getMonth() + 1, 0);
+    return { from, to: dayText(last) };
+  }
+  return { from: mondayOf(shownDay), to: addDays(mondayOf(shownDay), 6) };
+}
+// El mismo día en otro mes, o el último si ese mes es más corto.
+function addMonths(day, n) {
+  const first = dateOf(`${day.slice(0, 7)}-01`);
+  first.setMonth(first.getMonth() + n);
+  const last = new Date(first);
+  last.setMonth(last.getMonth() + 1, 0);
+  first.setDate(Math.min(dateOf(day).getDate(), last.getDate()));
+  return dayText(first);
+}
 let fromCalendar = false;
+const REACTIONS = { '😋': 'Qué rico', '❤️': 'Me encanta', '👍': 'Me gusta', '👎': 'No me gusta' };
 
 const lastCalendar = () => Number(localStorage.getItem('calendario'));
 
@@ -1030,68 +1091,219 @@ async function calendarScreen(id) {
   }
   const { id: current } = calendars.find((c) => c.id === (Number(id) || lastCalendar())) ?? calendars[0];
   localStorage.setItem('calendario', current);
-  shownWeek ??= mondayOf(today());
-  const load = () => api(`/calendars/${current}?from=${shownWeek}&to=${addDays(shownWeek, 6)}`);
-  let calendar = await load();
+  shownDay ??= today();
+  if (!shownView) {
+    const saved = localStorage.getItem(viewKey());
+    shownView = saved in VIEWS ? saved : 'dia';
+  }
+  const load = ({ from, to }) => api(`/calendars/${current}?from=${from}&to=${to}`);
+  let range = shownRange();
+  let calendar = await load(range);
 
+  const views = el('div', { className: 'views' });
+  views.setAttribute('role', 'group');
+  views.setAttribute('aria-label', 'Forma de ver el calendario');
   const nav = el('div', { className: 'week-nav' });
-  const days = el('div', { className: 'days' });
+  const board = el('div', { className: 'board' });
 
+  const same = (a, b) => a.from === b.from && a.to === b.to;
   async function refresh() {
     const screen = turn;
-    const week = shownWeek;
-    const fresh = await load();
-    if (screen !== turn || week !== shownWeek) return;
+    const asked = range;
+    const fresh = await load(asked);
+    if (screen !== turn || asked !== range) return;
     const changed = JSON.stringify(fresh) !== JSON.stringify(calendar);
     calendar = fresh;
     if (changed) fill();
-    poll(refresh, 15_000); // Para ver lo que añaden los demás.
+    poll(refresh, 15_000); // Para ver lo que hacen los demás.
   }
-  const move = (week) => attempt(async () => {
-    shownWeek = week;
-    calendar = await load();
-    if (week !== shownWeek) return;
+  // Cambia de día o de vista. Solo pide datos si hacen falta otras fechas.
+  let latest = 0;
+  const show = (day, view = shownView) => attempt(async () => {
+    const mine = ++latest;
+    const before = [shownDay, shownView];
+    [shownDay, shownView] = [day, view];
+    const wanted = shownRange();
+    if (!same(wanted, range)) {
+      try {
+        const loaded = await load(wanted);
+        if (mine !== latest) return;
+        calendar = loaded;
+        range = wanted;
+      } catch (err) {
+        if (mine === latest) [shownDay, shownView] = before;
+        throw err;
+      }
+    }
     fill();
-    scrollTo(0, 0);
   });
+  const entriesOf = (day, meal) => calendar.entries.filter((e) => e.day === day && (!meal || e.mealId === meal.id));
+  const longDay = (day) => showDay(day, { weekday: 'long', day: 'numeric' });
+  const addButton = (day, meal) => iconButton('plus', `Añadir a ${meal.name}, ${longDay(day)}`, attempt(() => openPlan(calendar, day, meal, refresh)));
 
-  function entryRow(entry) {
-    const content = [entry.recipeId && cover(entry.title, entry.image), el('span', { textContent: entry.title })];
-    const remove = iconButton('close', `Quitar ${entry.title}`, attempt(async () => {
-      if (!(await ask(`¿Quitar «${entry.title}»?`, entry.recipeId ? 'Se quita del calendario; la receta no se borra.' : 'Se quita del calendario.', 'Quitar'))) return;
-      await send('DELETE', `/calendars/${current}/entries/${entry.id}`);
-      await refresh();
-    }));
-    return el('li', {},
-      entry.recipeId ? el('a', { className: 'entry', href: `#/receta/${entry.recipeId}` }, content) : el('span', { className: 'entry' }, content),
-      remove,
+  function reactions(entry) {
+    if (calendar.memberCount < 2) return null;
+    const mine = entry.reactions.find((r) => r.userId === me.user.id)?.reaction;
+    return el('div', { className: 'reactions' },
+      Object.entries(REACTIONS).map(([emoji, label]) => {
+        const count = entry.reactions.filter((r) => r.reaction === emoji).length;
+        const button = el('button', {
+          type: 'button',
+          className: 'quiet',
+          onclick: attempt(async () => {
+            await send('PUT', `/calendars/${current}/entries/${entry.id}/reaction`, { reaction: mine === emoji ? null : emoji });
+            await refresh();
+          }),
+        }, emoji, count > 0 && el('span', { textContent: count }));
+        button.setAttribute('aria-pressed', mine === emoji);
+        button.setAttribute('aria-label', `${label}${count ? `, ${count}` : ''}`);
+        return button;
+      }),
+      entry.reactions.length > 0 && el('p', { className: 'muted', textContent: entry.reactions.map((r) => `${r.username} ${r.reaction}`).join(' · ') }),
     );
   }
 
-  function fill() {
-    const thisWeek = mondayOf(today());
-    const end = addDays(shownWeek, 6);
-    const sameMonth = shownWeek.slice(0, 7) === end.slice(0, 7);
-    nav.replaceChildren(...[
-      iconButton('back', 'Semana anterior', move(addDays(shownWeek, -7))),
-      el('strong', { textContent: `${showDay(shownWeek, { day: 'numeric', ...(!sameMonth && { month: 'short' }) })} – ${showDay(end, { day: 'numeric', month: sameMonth ? 'long' : 'short' })}` }),
-      shownWeek !== thisWeek && el('button', { className: 'quiet', textContent: 'Hoy', onclick: move(thisWeek) }),
-      iconButton('next', 'Semana siguiente', move(addDays(shownWeek, 7))),
-    ].filter(Boolean));
-    days.replaceChildren(...Array.from({ length: 7 }, (_, i) => {
-      const day = addDays(shownWeek, i);
-      const isToday = day === today();
-      const section = el('section', { className: isToday ? 'day today' : 'day' },
-        el('h2', {}, showDay(day, { weekday: 'long', day: 'numeric' }), isToday && el('span', { textContent: 'Hoy' })),
-        calendar.meals.map((meal) => el('div', { className: 'meal' },
-          el('span', { className: 'meal-name', textContent: meal.name }),
-          el('ul', {}, calendar.entries.filter((e) => e.day === day && e.mealId === meal.id).map(entryRow)),
-          iconButton('plus', `Añadir a ${meal.name}, ${showDay(day, { weekday: 'long', day: 'numeric' })}`, attempt(() => openPlan(calendar, day, meal, refresh))),
-        )),
+  function dish(entry) {
+    const text = el('span', { className: 'dish-text' },
+      el('strong', { textContent: entry.title }),
+      entry.minutes && el('span', { className: 'muted', textContent: minutes(entry.minutes) }));
+    const content = [entry.recipeId && cover(entry.title, entry.image), text];
+    return el('li', { className: entry.image ? 'dish pictured' : 'dish' },
+      entry.recipeId ? el('a', { href: `#/receta/${entry.recipeId}` }, content) : el('div', {}, content),
+      calendar.canManage && iconButton('close', `Quitar ${entry.title}`, attempt(async () => {
+        if (!(await ask(`¿Quitar «${entry.title}»?`, entry.recipeId ? 'Se quita del calendario; la receta no se borra.' : 'Se quita del calendario.', 'Quitar'))) return;
+        await send('DELETE', `/calendars/${current}/entries/${entry.id}`);
+        await refresh();
+      })),
+      reactions(entry),
+    );
+  }
+
+  // Todas las comidas de un día, con sus huecos.
+  const mealsOf = (day) => [
+    el('h2', { className: 'day-name', textContent: longDay(day) }),
+    ...calendar.meals.map((meal) => {
+      const list = entriesOf(day, meal);
+      return el('section', { className: 'meal' },
+        el('div', { className: 'meal-head' }, el('h3', { textContent: meal.name }), calendar.canManage && addButton(day, meal)),
+        list.length ? el('ul', {}, list.map(dish)) : el('p', { className: 'muted', textContent: 'Nada puesto' }),
       );
-      if (isToday) section.dataset.start = '';
-      return section;
+    }),
+  ];
+  function dayButton(day, className, ...content) {
+    const count = entriesOf(day).length;
+    const button = el('button', { type: 'button', className: day === today() ? `${className} today` : className, onclick: show(day) }, content);
+    button.setAttribute('aria-label', `${longDay(day)}, ${plural(count, 'plato', 'platos')}`);
+    if (day === shownDay) button.setAttribute('aria-current', 'date');
+    return button;
+  }
+  const marks = (day) => el('span', { className: 'marks' }, entriesOf(day).slice(0, 4).map(() => el('i')));
+
+  function dayBoard() {
+    return [
+      el('div', { className: 'day-strip' }, Array.from({ length: 7 }, (_, i) => {
+        const day = addDays(range.from, i);
+        return dayButton(day, '', el('small', { textContent: 'LMXJVSD'[i] }), el('b', { textContent: dateOf(day).getDate() }), marks(day));
+      })),
+      ...mealsOf(shownDay),
+    ];
+  }
+
+  function monthBoard() {
+    const offset = (dateOf(range.from).getDay() + 6) % 7;
+    return [
+      el('div', { className: 'month' },
+        [...'LMXJVSD'].map((d) => el('small', { textContent: d })),
+        Array.from({ length: offset }, () => el('span')),
+        Array.from({ length: dateOf(range.to).getDate() }, (_, i) => {
+          const day = addDays(range.from, i);
+          const pictured = entriesOf(day).find((e) => e.image);
+          return dayButton(day, 'month-day', pictured && cover(pictured.title, pictured.image), el('b', { textContent: i + 1 }), !pictured && marks(day));
+        })),
+      ...mealsOf(shownDay),
+    ];
+  }
+
+  function agendaBoard() {
+    const days = Array.from({ length: AGENDA_DAYS }, (_, i) => addDays(range.from, i)).filter((day) => entriesOf(day).length);
+    return [
+      ...days.map((day) => {
+        const near = day === today() ? 'Hoy' : day === addDays(today(), 1) ? 'Mañana' : null;
+        const name = longDay(day);
+        return el('section', { className: near === 'Hoy' ? 'agenda-day now' : 'agenda-day' },
+          el('h2', { className: 'day-name' }, near ?? name, near && el('span', { className: 'muted', textContent: ` ${name}` })),
+          calendar.meals.filter((meal) => entriesOf(day, meal).length).map((meal) => el('div', { className: 'meal' },
+            el('h3', { textContent: meal.name }), el('ul', {}, entriesOf(day, meal).map(dish)))));
+      }),
+      !days.length && el('div', { className: 'empty' },
+        el('strong', { textContent: 'Nada puesto en estos días' }),
+        !calendar.canManage && el('p', { className: 'muted', textContent: 'Aparecerá aquí cuando un administrador del calendario lo añada.' })),
+      calendar.canManage && el('button', { className: 'quiet', onclick: chooseSlot }, icon('plus'), 'Añadir comida'),
+    ].filter(Boolean);
+  }
+  // La agenda no enseña los huecos, así que se preguntan el día y la comida.
+  function chooseSlot() {
+    const day = field('Día', { type: 'date', value: shownDay });
+    const meal = select('Comida', calendar.meals);
+    openForm('Añadir comida', null, [day, meal], 'Elegir qué se come', () =>
+      openPlan(calendar, day.input.value, calendar.meals.find((m) => m.id === Number(meal.input.value)), refresh));
+  }
+
+  function weekBoard() {
+    const table = el('div', { className: 'week' });
+    table.style.setProperty('--meals', calendar.meals.length);
+    table.append(el('span', { className: 'corner' }), ...calendar.meals.map((m) => el('span', { className: 'meal-name', textContent: m.name })));
+    for (let i = 0; i < 7; i++) {
+      const day = addDays(range.from, i);
+      // Abrir un día desde aquí no cambia la vista que se tiene elegida.
+      const label = el('button', { type: 'button', className: day === today() ? 'week-day today' : 'week-day', onclick: show(day, 'dia') },
+        el('small', { textContent: 'LMXJVSD'[i] }), el('b', { textContent: dateOf(day).getDate() }));
+      label.setAttribute('aria-label', longDay(day));
+      table.append(label, ...calendar.meals.map((meal) => {
+        const list = entriesOf(day, meal);
+        if (!list.length) return calendar.canManage ? addButton(day, meal) : el('span', { className: 'cell' });
+        return el('button', { type: 'button', className: 'cell', onclick: show(day, 'dia') },
+          list.map((e) => el('span', { className: 'cell-dish' },
+            e.image && cover(e.title, e.image),
+            el('span', {}, e.title, e.reactions.length > 0 && el('small', { textContent: [...new Set(e.reactions.map((r) => r.reaction))].join('') })))));
+      }));
+    }
+    return [table];
+  }
+
+  function title() {
+    const { from, to } = range;
+    if (shownView === 'mes') return showDay(from, { month: 'long', ...(from.slice(0, 4) !== today().slice(0, 4) && { year: 'numeric' }) });
+    const sameMonth = from.slice(0, 7) === to.slice(0, 7);
+    return `${showDay(from, { day: 'numeric', ...(!sameMonth && { month: 'short' }) })} – ${showDay(to, { day: 'numeric', month: sameMonth ? 'long' : 'short' })}`;
+  }
+  const BOARDS = { dia: dayBoard, semana: weekBoard, agenda: agendaBoard, mes: monthBoard };
+
+  function fill() {
+    views.replaceChildren(...Object.entries(VIEWS).map(([view, label]) => {
+      const button = el('button', {
+        type: 'button',
+        textContent: label,
+        onclick: (event) => {
+          localStorage.setItem(viewKey(), view);
+          show(shownDay, view)(event);
+        },
+      });
+      button.setAttribute('aria-pressed', view === shownView);
+      return button;
     }));
+    const step = (n) => (shownView === 'mes' ? addMonths(shownDay, n) : addDays(shownDay, n * (shownView === 'agenda' ? AGENDA_DAYS : 7)));
+    const away = shownView === 'semana' ? today() < range.from || today() > range.to : shownDay !== today();
+    nav.replaceChildren(...[
+      iconButton('back', 'Anterior', show(step(-1))),
+      el('strong', { textContent: title() }),
+      away && el('button', { className: 'quiet', textContent: 'Hoy', onclick: show(today()) }),
+      iconButton('next', 'Siguiente', show(step(1))),
+    ].filter(Boolean));
+    const scrolled = board.querySelector('.week')?.scrollLeft ?? 0;
+    board.replaceChildren(...BOARDS[shownView]());
+    const week = board.querySelector('.week');
+    if (week) week.scrollLeft = scrolled;
   }
   fill();
   poll(refresh, 15_000);
@@ -1099,15 +1311,16 @@ async function calendarScreen(id) {
   return [
     el('div', { className: 'top' },
       el('h1', { textContent: calendar.name }),
-      el('a', { className: 'button quiet', href: `#/calendario/${current}/ajustes` }, icon('settings'), 'Ajustes'),
+      iconLink('settings', 'Ajustes del calendario', `#/calendario/${current}/ajustes`),
     ),
     calendars.length > 1 && el('nav', { className: 'chips strip' }, calendars.map((c) => {
       const chip = el('a', { className: 'chip', href: `#/calendario/${c.id}`, textContent: c.name });
       if (c.id === current) chip.setAttribute('aria-current', 'true');
       return chip;
     })),
+    views,
     nav,
-    days,
+    board,
   ];
 }
 
@@ -1155,19 +1368,22 @@ async function openPlan(calendar, day, meal, done) {
     input, problem, list);
 }
 
+const options = (list) => list.map((o) => el('option', { value: o.id, textContent: o.name }));
+function select(label, list) {
+  const input = el('select', {}, options(list));
+  return { input, row: el('label', {}, label, input) };
+}
+
 async function openPlanRecipe(recipe) {
-  const calendars = await api('/calendars');
-  if (!calendars.length) return openNewCalendar();
-  const select = (label, options) => {
-    const input = el('select', {}, options);
-    return { input, row: el('label', {}, label, input) };
-  };
-  const options = (list) => list.map((o) => el('option', { value: o.id, textContent: o.name }));
-  const where = select('Calendario', options(calendars));
+  const all = await api('/calendars');
+  if (!all.length) return openNewCalendar();
+  const calendars = all.filter((c) => c.canManage);
+  if (!calendars.length) return say('Solo los administradores del calendario pueden añadir recetas.');
+  const where = select('Calendario', calendars);
   if (calendars.some((c) => c.id === lastCalendar())) where.input.value = lastCalendar();
   const chosen = () => calendars.find((c) => c.id === Number(where.input.value));
   const day = field('Día', { type: 'date', value: today() });
-  const meal = select('Comida', options(chosen().meals));
+  const meal = select('Comida', chosen().meals);
   where.input.addEventListener('change', () => meal.input.replaceChildren(...options(chosen().meals)));
   const shared = calendars.some((c) => c.memberCount > 1);
   openForm('Añadir al calendario', shared && 'Si el calendario es compartido, su gente podrá ver esta receta.',
@@ -1181,7 +1397,7 @@ async function openPlanRecipe(recipe) {
 async function calendarSettingsScreen(id) {
   const calendar = await api(`/calendars/${id}`);
   const back = `#/calendario/${id}`;
-  const isOwner = calendar.ownerId === me.user.id;
+  const manages = calendar.canManage;
   const name = field('Nombre', { maxLength: 60, value: calendar.name });
   const rows = el('ol', { className: 'meals' });
   const addRow = (meal = { name: '' }) => {
@@ -1213,8 +1429,8 @@ async function calendarSettingsScreen(id) {
   return [
     el('div', { className: 'top' }, iconLink('back', `Volver a ${calendar.name}`, back)),
     el('div', { className: 'narrow' },
-      el('h1', { textContent: isOwner ? 'Ajustes' : calendar.name }),
-      isOwner && el('form', { onsubmit: save },
+      el('h1', { textContent: manages ? 'Ajustes' : calendar.name }),
+      manages && el('form', { onsubmit: save },
         name.row,
         el('fieldset', {}, el('legend', { textContent: 'Comidas del día' }), rows,
           el('button', {
@@ -1225,7 +1441,7 @@ async function calendarSettingsScreen(id) {
         el('button', { textContent: 'Guardar cambios' }),
       ),
       el('h2', { textContent: 'Personas' }),
-      el('p', { className: 'muted', textContent: 'Todas pueden añadir y quitar comidas, y ver las recetas que haya puestas.' }),
+      el('p', { className: 'muted', textContent: 'Los administradores deciden qué se come y quién entra. El resto ve las recetas puestas y puede reaccionar.' }),
       peopleSection(`/calendars/${id}`, calendar, 'el calendario', '#/calendario'),
       el('p', {}, el('button', { className: 'quiet', onclick: openNewCalendar }, icon('plus'), 'Crear otro calendario')),
     ),
@@ -1376,6 +1592,7 @@ async function render() {
     }
     if (page !== 'receta') fromCalendar = page === 'calendario';
     if (page === 'receta' && sub === 'editar') nodes = await editScreen(id);
+    else if (page === 'nueva') nodes = await editScreen(null, id);
     else if (page === 'receta') nodes = await recipeScreen(id);
     else if (page === 'cuenta') nodes = await accountScreen();
     else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
@@ -1403,9 +1620,7 @@ async function render() {
   const update = () => {
     view.replaceChildren(...nodes.filter(Boolean));
     if (me) showBar(page);
-    const start = view.querySelector('[data-start]');
-    if (start) start.scrollIntoView();
-    else scrollTo(0, 0);
+    scrollTo(0, 0);
   };
   if (document.startViewTransition && !calm.matches) {
     const transition = document.startViewTransition(update);

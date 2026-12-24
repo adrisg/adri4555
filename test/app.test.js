@@ -507,7 +507,24 @@ test('calendarios: comidas, permisos y acceso a las recetas', async () => {
   await ana('POST', `${path}/members`, { username: '@Cal-Luis' });
   assert.equal((await luis('GET', `/recipes/${recipe.id}`)).status, 404, 'aún no está en el calendario');
   assert.equal((await ana('POST', `${path}/entries`, entry)).status, 200);
-  assert.equal((await luis('POST', `${path}/entries`, { ...entry, recipeId: undefined, mealId: cena.id, title: 'Sobras' })).status, 200);
+  // Sin ser administrador solo se mira y se reacciona.
+  const leftovers = { ...entry, recipeId: undefined, mealId: cena.id, title: 'Sobras' };
+  assert.equal((await luis('POST', `${path}/entries`, leftovers)).status, 403);
+  const planned = (await ana('GET', week)).body.entries[0];
+  assert.equal((await luis('DELETE', `${path}/entries/${planned.id}`)).status, 403);
+  assert.equal((await luis('POST', `${path}/members`, { username: 'cal-otro' })).status, 403);
+  assert.equal((await luis('PUT', `${path}/members/${luisId}`, { isAdmin: true })).status, 403);
+  const reactionPath = `${path}/entries/${planned.id}/reaction`;
+  assert.equal((await otro('PUT', reactionPath, { reaction: '👍' })).status, 404);
+  assert.equal((await luis('PUT', reactionPath, { reaction: 'hola' })).status, 400);
+  await luis('PUT', reactionPath, { reaction: '👍' });
+  await luis('PUT', reactionPath, { reaction: '😋' });
+  await ana('PUT', reactionPath, { reaction: '👎' });
+  await ana('PUT', reactionPath, { reaction: null });
+  assert.deepEqual((await ana('GET', week)).body.entries[0].reactions, [{ userId: luisId, username: 'cal-luis', reaction: '😋' }]);
+  assert.equal((await ana('PUT', `${path}/members/${luisId}`, { isAdmin: true })).status, 200);
+  assert.equal((await ana('PUT', `${path}/members/${await idOf(ana)}`, { isAdmin: false })).status, 400);
+  assert.equal((await luis('POST', `${path}/entries`, leftovers)).status, 200);
 
   // Verla en el calendario permite leerla y copiarla, pero no cambiarla ni pasarla a otro calendario.
   const seen = (await luis('GET', `/recipes/${recipe.id}`)).body;
@@ -523,7 +540,7 @@ test('calendarios: comidas, permisos y acceso a las recetas', async () => {
   }
 
   // Cambiar nombre y orden conserva lo planificado; quitar una comida, lo borra.
-  assert.equal((await luis('PUT', path, { name: 'x', meals: casa.meals })).status, 403);
+  assert.equal((await luis('DELETE', path)).status, 403, 'borrarlo es solo de quien lo creó');
   assert.equal((await ana('PUT', path, { name: 'Casa', meals: [{ id: mio.meals[0].id, name: 'x' }] })).status, 400);
   await ana('PUT', path, { name: 'Hogar', meals: [{ name: 'Desayuno' }, { id: cena.id, name: 'Cenita' }, { id: comida.id, name: 'Comida' }] });
   let now = (await ana('GET', week)).body;
@@ -539,7 +556,7 @@ test('calendarios: comidas, permisos y acceso a las recetas', async () => {
   await luis('POST', `${path}/entries`, { ...entry, recipeId: luisCopy.id });
   assert.equal((await ana('GET', `/recipes/${luisCopy.id}`)).status, 200);
   await ana('DELETE', `/recipes/${recipe.id}`);
-  assert.equal((await luis('DELETE', `${path}/members/${await idOf(ana)}`)).status, 403);
+  assert.equal((await luis('DELETE', `${path}/members/${await idOf(ana)}`)).status, 400, 'nadie echa a quien lo creó');
   assert.equal((await luis('DELETE', `${path}/members/${luisId}`)).status, 200);
   assert.equal((await luis('GET', path)).status, 404);
   assert.equal((await ana('GET', `/recipes/${luisCopy.id}`)).status, 404, 'su receta deja de verse');
@@ -547,4 +564,25 @@ test('calendarios: comidas, permisos y acceso a las recetas', async () => {
   assert.deepEqual(now.entries.map((e) => [e.title, e.recipeId]), [['Gazpacho', null], ['Gazpacho', null]]);
   assert.equal((await ana('DELETE', path)).status, 200);
   assert.deepEqual((await ana('GET', '/calendars')).body, []);
+});
+
+test('receta escrita a mano, con foto', async () => {
+  const [ana, otro] = await Promise.all(['mano-ana', 'mano-otro'].map(newAccount));
+  const book = (await ana('GET', '/me')).body.cookbooks[0].id;
+  const recipe = { title: 'Tortilla', summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: 30, ingredients: ['4 huevos'], steps: ['Bate.'], utensils: ['Sartén'], notes: '' };
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5]).toString('base64');
+  assert.equal((await otro('POST', `/cookbooks/${book}/recipes`, recipe)).status, 404);
+  assert.equal((await ana('POST', `/cookbooks/${book}/recipes`, { ...recipe, title: ' ' })).status, 400);
+  assert.equal((await ana('POST', `/cookbooks/${book}/recipes`, { ...recipe, photo: Buffer.from('<html>').toString('base64') })).status, 400);
+  const { id } = (await ana('POST', `/cookbooks/${book}/recipes`, { ...recipe, photo: jpeg })).body;
+  const saved = async () => (await ana('GET', `/recipes/${id}`)).body;
+  const { image, title, canEdit } = await saved();
+  assert.deepEqual([title, canEdit], ['Tortilla', true]);
+  assert.match(image, /^\/api\/photos\/[0-9a-f]{64}$/);
+  assert.deepEqual(Buffer.from(db.photo(image.split('/').at(-1))), Buffer.from(jpeg, 'base64'));
+  assert.equal((await fetch(new URL(image, base))).status, 401, 'hay que haber entrado');
+  await ana('PUT', `/recipes/${id}`, recipe);
+  assert.equal((await saved()).image, image, 'sin foto nueva se conserva');
+  await ana('PUT', `/recipes/${id}`, { ...recipe, photo: null });
+  assert.equal((await saved()).image, null);
 });

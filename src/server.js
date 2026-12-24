@@ -5,6 +5,7 @@ import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createAuth, normalizeUsername } from './auth.js';
+import { REACTIONS } from './calendars.js';
 import { UserError } from './errors.js';
 import { sharedLink } from './import.js';
 import { createUpdates } from './updates.js';
@@ -44,6 +45,8 @@ const EditedRecipe = z.object({
   steps: Lines(200),
   utensils: z.array(z.enum(UTENSILS)).max(UTENSILS.length),
   notes: Optional(10_000),
+  // Sin foto se queda la que hubiera; null la quita.
+  photo: z.base64().max(4_000_000).regex(/^\/9j\//).nullish(),
 });
 const Day = z.iso.date();
 const EditedCalendar = z.object({
@@ -51,6 +54,9 @@ const EditedCalendar = z.object({
   meals: z.array(z.object({ id: z.number().int().optional(), name: Text(30).min(1) })).min(1).max(10),
 });
 const NewEntry = z.object({ day: Day, mealId: z.number().int(), recipeId: z.number().int().optional(), title: Text(200).optional() });
+const Role = z.object({ isAdmin: z.boolean() });
+const Reaction = z.object({ reaction: z.enum(REACTIONS).nullable() });
+const BAD_RECIPE = 'Revisa la receta: hace falta un nombre, y hay algún dato no válido o demasiado largo.';
 const Copy = z.object({ cookbookId: z.int() });
 const ImportBody = z.object({
   cookbookId: z.int().optional(),
@@ -116,9 +122,17 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     return calendar;
   }
 
+  function requireCalendarAdmin(id, user) {
+    const calendar = requireCalendar(id, user);
+    if (!calendar.canManage) throw new UserError(403, 'Solo pueden hacerlo los administradores del calendario.');
+    return calendar;
+  }
+
   function requireAdmin(user) {
     if (!user.isAdmin) throw new UserError(403, 'Solo puede hacerlo un administrador.');
   }
+
+  const savePhoto = (photo) => (photo ? db.addPhoto(Buffer.from(photo, 'base64')) : null);
 
   const routes = [
     ['GET', '/me', ({ user }) => ({
@@ -183,6 +197,19 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     }],
     ['GET', '/cookbooks/:id/recipes', ({ user, ids: [id], query }) =>
       db.recipes(requireCookbook(id, user).id, query.get('q') ?? '')],
+    // Receta escrita a mano, sin pasar por la IA.
+    ['POST', '/cookbooks/:id/recipes', async ({ req, user, ids: [id] }) => {
+      const { photo, ...recipe } = await readBody(req, EditedRecipe, BAD_RECIPE);
+      const cookbook = requireCookbook(id, user);
+      return db.addRecipe({ ...recipe, language: 'es', image: savePhoto(photo) }, { cookbookId: cookbook.id, userId: user.id });
+    }],
+    // El id es el hash de la foto: solo lo conoce quien ha visto una receta que la lleva.
+    ['GET', '/photos/:hash', ({ res, ids: [id] }) => {
+      const data = db.photo(id);
+      if (!data) throw new UserError(404, 'No encontrado.');
+      res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
+      res.end(data);
+    }],
     ['POST', '/cookbooks/:id/members', async ({ req, user, ids: [id] }) => {
       const { username } = await readBody(req, NewMember);
       const cookbook = requireSharedOwner(id, user);
@@ -210,7 +237,7 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     }],
     ['PUT', '/calendars/:id', async ({ req, user, ids: [id] }) => {
       const { name, meals } = await readBody(req, EditedCalendar, 'Pon un nombre al calendario y a cada comida. Puede haber de 1 a 10 comidas.');
-      const calendar = requireCalendarOwner(id, user);
+      const calendar = requireCalendarAdmin(id, user);
       const ids = meals.map((m) => m.id).filter((mealId) => mealId !== undefined);
       if (new Set(ids).size !== ids.length || ids.some((mealId) => !calendar.meals.some((m) => m.id === mealId))) {
         throw new UserError(400, 'Las comidas han cambiado. Vuelve a abrir los ajustes.');
@@ -222,7 +249,7 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     }],
     ['POST', '/calendars/:id/members', async ({ req, user, ids: [id] }) => {
       const { username } = await readBody(req, NewMember);
-      const calendar = requireCalendarOwner(id, user);
+      const calendar = requireCalendarAdmin(id, user);
       const other = db.findUser(normalizeUsername(username));
       if (!other) throw new UserError(404, 'No hay ninguna cuenta con ese nombre.');
       db.addCalendarMember(calendar.id, other.id);
@@ -230,13 +257,27 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     ['DELETE', '/calendars/:id/members/:id', ({ user, ids: [id, memberId] }) => {
       const calendar = requireCalendar(id, user);
       const target = Number(memberId);
-      if (target !== user.id) requireCalendarOwner(id, user);
+      if (target !== user.id) {
+        requireCalendarAdmin(id, user);
+        // Entre administradores no se echan: eso queda para quien lo creó.
+        if (db.calendarMembers(calendar.id).some((m) => m.id === target && m.isAdmin)) requireCalendarOwner(id, user);
+      }
       if (target === calendar.ownerId) throw new UserError(400, 'Quien creó el calendario no puede salir de él.');
       if (!db.removeCalendarMember(calendar.id, target)) throw new UserError(404, 'Esa cuenta no está en el calendario.');
     }],
+    ['PUT', '/calendars/:id/members/:id', async ({ req, user, ids: [id, memberId] }) => {
+      const { isAdmin } = await readBody(req, Role);
+      const calendar = requireCalendarOwner(id, user);
+      if (Number(memberId) === calendar.ownerId) throw new UserError(400, 'Quien creó el calendario siempre es administrador.');
+      if (!db.setCalendarAdmin(calendar.id, Number(memberId), isAdmin)) throw new UserError(404, 'Esa cuenta no está en el calendario.');
+    }],
+    ['PUT', '/calendars/:id/entries/:id/reaction', async ({ req, user, ids: [id, entryId] }) => {
+      const { reaction } = await readBody(req, Reaction);
+      if (!db.react(requireCalendar(id, user).id, Number(entryId), user.id, reaction)) throw new UserError(404, 'Ya no está en el calendario.');
+    }],
     ['POST', '/calendars/:id/entries', async ({ req, user, ids: [id] }) => {
       const { day, mealId, recipeId, title } = await readBody(req, NewEntry);
-      const calendar = requireCalendar(id, user);
+      const calendar = requireCalendarAdmin(id, user);
       if (!calendar.meals.some((m) => m.id === mealId)) throw new UserError(400, 'Esa comida ya no existe. Vuelve a abrir el calendario.');
       // Solo recetas de los recetarios propios: lo visto en un calendario no se puede volver a compartir en otro.
       const recipe = recipeId === undefined ? null : requireRecipe(recipeId, user);
@@ -245,7 +286,7 @@ export function createApp({ db, queue, updates = createUpdates() }) {
       return { id: db.addEntry({ calendarId: calendar.id, day, mealId, recipeId: recipe?.id, title: recipe?.title ?? title, userId: user.id }) };
     }],
     ['DELETE', '/calendars/:id/entries/:id', ({ user, ids: [id, entryId] }) => {
-      if (!db.removeEntry(requireCalendar(id, user).id, Number(entryId))) throw new UserError(404, 'Ya no estaba en el calendario.');
+      if (!db.removeEntry(requireCalendarAdmin(id, user).id, Number(entryId))) throw new UserError(404, 'Ya no estaba en el calendario.');
     }],
     ['POST', '/import', async ({ req, user }) => {
       const { cookbookId, ...shared } = await readBody(req, ImportBody, 'No se ha entendido lo compartido.');
@@ -296,9 +337,9 @@ export function createApp({ db, queue, updates = createUpdates() }) {
       return db.copyRecipe(recipe.id, cookbook.id, user.id);
     }],
     ['PUT', '/recipes/:id', async ({ req, user, ids: [id] }) => {
-      const edited = await readBody(req, EditedRecipe, 'Revisa la receta: hace falta un nombre, y hay algún dato no válido o demasiado largo.');
+      const { photo, ...edited } = await readBody(req, EditedRecipe, BAD_RECIPE);
       const { language, image = null, sources, audio } = requireEditable(id, user);
-      db.updateRecipe(Number(id), { ...edited, language, image, sources, audio, edited: true });
+      db.updateRecipe(Number(id), { ...edited, language, image: photo === undefined ? image : savePhoto(photo), sources, audio, edited: true });
     }],
     ['POST', '/recipes/:id/reread', async ({ user, ids: [id] }) => {
       const recipe = requireEditable(id, user);
@@ -311,7 +352,7 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     }],
   ].map(([method, path, run]) => ({
     method,
-    pattern: new RegExp(`^/api${path.replaceAll(':id', '(\\d{1,15})')}$`),
+    pattern: new RegExp(`^/api${path.replaceAll(':id', '(\\d{1,15})').replace(':hash', '([0-9a-f]{64})')}$`),
     run,
   }));
 
