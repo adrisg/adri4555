@@ -105,12 +105,12 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
   return { importRecipe, readLink };
 }
 
-// Si la IA ha recortado lo que la web traía escrito, se queda lo de la web.
+// Si la IA ha recortado mucho lo que la web traía escrito, se queda lo de la web.
 function keepDetail(recipe, original) {
   const length = (steps) => steps.filter((s) => !s.startsWith('#')).join(' ').length;
   return {
     ...recipe,
-    steps: length(recipe.steps) < 0.7 * length(original.steps) ? original.steps : recipe.steps,
+    steps: length(recipe.steps) < 0.6 * length(original.steps) ? original.steps : recipe.steps,
     ingredients: recipe.ingredients.length < original.ingredients.length ? original.ingredients : recipe.ingredients,
   };
 }
