@@ -3,3 +3,8 @@ data
 .env
 .git
 test
+deploy
+README.md
+compose.yaml
+instalar.sh
+.env.*

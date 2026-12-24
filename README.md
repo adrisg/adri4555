@@ -32,18 +32,17 @@ npm start
 
 Abre http://localhost:3000. La clave se crea en https://platform.claude.com. Tiene coste por uso; conviene poner un límite de gasto.
 
-## Instalarlo en Proxmox con nginx
+## Instalarlo con Docker
 
-**1. Contenedor.** En Proxmox, *Create CT* con plantilla Debian 12 o 13, sin privilegios, 1 núcleo, 512 MB de memoria, 4 GB de disco e IP fija. Deja activado *Nesting*.
+**1. Máquina.** Necesitas Docker con Compose. En Proxmox, lo recomendable es una máquina virtual (Debian 12 o 13, 1 GB de memoria, 10 GB de disco, IP fija) mejor que un contenedor LXC.
 
-**2. Aplicación.** Copia el proyecto al contenedor (por ejemplo, a `/root/recetario`) y ejecuta como root:
+**2. Aplicación.** Copia el proyecto a la máquina y, dentro de su carpeta, ejecuta:
 
 ```sh
-cd /root/recetario
-bash deploy/install.sh
+bash instalar.sh
 ```
 
-Al terminar muestra la dirección interna y el código de invitación. Escribe la clave de IA en `/etc/recetario.env` y reinicia con `systemctl restart recetario`.
+Pide la clave de IA, arranca la app y muestra la dirección interna y el código de invitación. Todo queda en el archivo `.env`; si lo cambias, repite el comando.
 
 **3. nginx.** Android solo instala la app si hay **HTTPS**.
 
@@ -55,7 +54,7 @@ Al terminar muestra la dirección interna y el código de invitación. Escribe l
   certbot --nginx -d recetas.example.com
   ```
 
-- *Nginx Proxy Manager:* crea un *Proxy Host* hacia la IP del contenedor, puerto 3000, esquema `http`. En *SSL*, pide el certificado y activa *Force SSL*. En *Advanced*, escribe:
+- *Nginx Proxy Manager:* crea un *Proxy Host* hacia la IP de la máquina, puerto 3000, esquema `http`. En *SSL*, pide el certificado y activa *Force SSL*. En *Advanced*, escribe:
 
   ```nginx
   client_max_body_size 25m;
@@ -66,11 +65,13 @@ Al terminar muestra la dirección interna y el código de invitación. Escribe l
 
 No abras el puerto 3000 en el router: solo debe llegar a él nginx.
 
-**Actualizar:** copia la versión nueva y ejecuta otra vez `bash deploy/install.sh`. Las recetas y la configuración se conservan.
+**Actualizar:** copia la versión nueva encima, sin borrar `.env`, y repite `bash instalar.sh`. Las recetas se conservan.
 
-**Copias de seguridad:** todo está en `/var/lib/recetario`; una copia programada del contenedor en Proxmox lo incluye.
+**Copias de seguridad:** las recetas están en el volumen de Docker `recetario_datos`. Una copia programada de la máquina en Proxmox lo incluye. `docker compose down` no las borra, pero `docker compose down -v` sí.
 
-También hay un `Dockerfile` (puerto 3000, datos en `/data`).
+### Sin Docker
+
+En un contenedor LXC con Debian, `bash deploy/install.sh` (como root) lo instala como servicio del sistema. La configuración queda en `/etc/recetario.env` y las recetas en `/var/lib/recetario`.
 
 ## Pruebas
 

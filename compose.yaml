@@ -1,0 +1,20 @@
+name: recetario
+services:
+  recetario:
+    build: .
+    image: recetario
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      # Fijos dentro del contenedor; el puerto exterior se cambia con PORT en .env.
+      PORT: 3000
+      DB_PATH: /data/recetas.db
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - datos:/data
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  datos:
