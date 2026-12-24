@@ -77,7 +77,7 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
     const known = { mensaje_compartido: sharedText, datos_de_la_receta: JSON.stringify(data) };
     const full = sections({ ...known, pagina: page.text });
     try {
-      return { ...(await extract({ text: full.length > MAX_TEXT ? sections(known) : full })), image };
+      return { ...keepDetail(await extract({ text: full.length > MAX_TEXT ? sections(known) : full }), page.recipe), image };
     } catch (err) {
       if (!(err instanceof UserError)) throw err;
       console.warn('Receta guardada sin IA:', err.message);
@@ -103,6 +103,16 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
   }
 
   return { importRecipe, readLink };
+}
+
+// Si la IA ha recortado lo que la web traía escrito, se queda lo de la web.
+function keepDetail(recipe, original) {
+  const length = (steps) => steps.filter((s) => !s.startsWith('#')).join(' ').length;
+  return {
+    ...recipe,
+    steps: length(recipe.steps) < 0.7 * length(original.steps) ? original.steps : recipe.steps,
+    ingredients: recipe.ingredients.length < original.ingredients.length ? original.ingredients : recipe.ingredients,
+  };
 }
 
 const join = (...parts) => parts.map((p) => p.trim()).filter(Boolean).join('\n\n');

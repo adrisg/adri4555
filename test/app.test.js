@@ -117,6 +117,11 @@ test('importación: web, IA, duplicados y alternativas', async () => {
   const first = await run({ text: 'Mira https://ld.example/r?utm_source=wa' });
   assert.match(calls[0].text, /<datos_de_la_receta>[^]*6 huevos/);
   assert.equal(first.image, 'https://ld.example/tortilla.jpg');
+  assert.deepEqual([first.steps, first.ingredients], [['Pela las patatas.', 'Cuaja la tortilla.'], ['6 huevos', '500 g de patatas']], 'si la IA recorta lo que traía la web, se queda lo de la web');
+  const rewritten = { ingredients: ['500 g de patatas (para la tortilla)', '6 huevos', 'Sal'], steps: ['# Tortilla', 'Pela bien las patatas.', 'Cuaja la tortilla.'] };
+  const careful = createImporter({ db, extract: async () => ({ ...AI_RECIPE, ...rewritten }), fetchPage });
+  const kept = await careful.readLink('https://ld.example/completa');
+  assert.deepEqual([kept.steps, kept.ingredients], [rewritten.steps, rewritten.ingredients], 'si no recorta, vale lo de la IA');
   const before = calls.length;
   const again = await run({ url: 'https://ld.example/r' });
   assert.equal(again.id, first.id);
