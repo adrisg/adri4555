@@ -496,7 +496,7 @@ function updateSection(first) {
   return box;
 }
 
-// Los administradores tienen dos pestañas: lo suyo y los usuarios.
+// Los administradores tienen tres pestañas: lo suyo, los usuarios y la app.
 function accountTabs(page) {
   if (!me.user.isAdmin) return null;
   const tab = (label, target) => {
@@ -504,7 +504,12 @@ function accountTabs(page) {
     if (target === page) link.setAttribute('aria-current', 'page');
     return link;
   };
-  const tabs = el('nav', { className: 'views two' }, tab('Mi cuenta', 'cuenta'), tab('Usuarios', 'usuarios'));
+  const app = tab('App', 'app');
+  if (me.updateAvailable) {
+    app.classList.add('news-dot');
+    app.setAttribute('aria-label', 'App, hay una versión nueva');
+  }
+  const tabs = el('nav', { className: 'views three' }, tab('Mi cuenta', 'cuenta'), tab('Usuarios', 'usuarios'), app);
   tabs.setAttribute('aria-label', 'Cuenta');
   return tabs;
 }
@@ -536,15 +541,30 @@ async function usersScreen() {
       el('div', { className: 'manage' },
         el('button', { onclick: attempt(openInvitation) }, icon('plus'), 'Invitar'),
         el('button', { className: 'quiet', textContent: 'Crear usuario', onclick: openNewUser }),
-        el('button', { className: 'quiet', textContent: `Límite por defecto: ${limit} al mes`, onclick: () => openDefaultReads(limit) }),
       ),
     ),
   ];
 }
 
-async function accountScreen() {
+async function appScreen() {
+  const [{ update }, { limit }] = await Promise.all([api('/update'), api('/reads')]);
+  return [
+    el('div', { className: 'narrow' },
+      accountTabs('app'),
+      el('h1', { textContent: 'App' }),
+      update ? updateSection(update) : el('section', {},
+        el('h2', { textContent: 'Versión de la app' }),
+        el('p', { className: 'muted', textContent: 'El botón de actualizar no está activado. Se activa en el servidor, con: sudo bash deploy/boton-actualizar.sh activar' })),
+      el('section', {},
+        el('h2', { textContent: 'Lecturas automáticas' }),
+        el('p', { textContent: `Cada usuario puede leer ${plural(limit, 'receta', 'recetas')} al mes con la IA, salvo que tenga un límite propio.` }),
+        el('button', { className: 'quiet', textContent: 'Cambiar límite', onclick: () => openDefaultReads(limit) })),
+    ),
+  ];
+}
+
+function accountScreen() {
   const { username, isAdmin } = me.user;
-  const { update } = isAdmin ? await api('/update') : {};
   return [
     el('div', { className: 'narrow' },
       accountTabs('cuenta'),
@@ -552,7 +572,6 @@ async function accountScreen() {
       isAdmin && el('p', { className: 'muted', textContent: 'Administrador' }),
       el('p', { textContent: 'Para que te añadan a un recetario, di este nombre de usuario.' }),
       !isAdmin && el('p', { textContent: readsLeft() }),
-      update && updateSection(update),
       el('div', { className: 'manage' },
         el('button', { className: 'quiet', textContent: 'Cambiar nombre', onclick: openUsername }),
         el('button', { className: 'quiet', textContent: 'Cambiar contraseña', onclick: openPassword }),
@@ -1638,7 +1657,7 @@ function showBar(page) {
     if (active) link.setAttribute('aria-current', 'page');
     return link;
   };
-  const account = tab('user', 'Cuenta', '#/cuenta', ['cuenta', 'usuarios'].includes(page));
+  const account = tab('user', 'Cuenta', '#/cuenta', ['cuenta', 'usuarios', 'app'].includes(page));
   if (me.updateAvailable) {
     account.classList.add('news-dot');
     account.setAttribute('aria-label', 'Cuenta: hay una versión nueva');
@@ -1674,7 +1693,8 @@ async function render() {
     if (page === 'receta' && sub === 'editar') nodes = await editScreen(id);
     else if (page === 'nueva') nodes = await editScreen(null, id);
     else if (page === 'receta') nodes = await recipeScreen(id);
-    else if (page === 'cuenta') nodes = await accountScreen();
+    else if (page === 'cuenta') nodes = accountScreen();
+    else if (page === 'app') nodes = await appScreen();
     else if (page === 'usuarios') nodes = await usersScreen();
     else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
     else if (page === 'calendario' && sub === 'ajustes') nodes = await calendarSettingsScreen(id);
