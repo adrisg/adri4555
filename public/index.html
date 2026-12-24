@@ -3,16 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#24523b">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1511" media="(prefers-color-scheme: dark)">
   <title>Recetario</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png">
+  <link rel="preload" href="/bricolage.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header><a href="#/">Recetario</a><a id="account" href="#/cuenta" hidden></a></header>
-  <p id="status" role="status" hidden></p>
   <main id="view"></main>
+  <div id="toast" role="status" hidden></div>
+  <nav id="bar" aria-label="Principal" hidden></nav>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

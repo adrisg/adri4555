@@ -70,7 +70,8 @@ export function openDb(path) {
       cookbookOwnerId: row.owner_id,
     };
   const COOKBOOKS = `SELECT c.id, c.name, c.owner_id AS ownerId, c.personal, o.username AS owner,
-      (SELECT count(*) FROM members WHERE cookbook_id = c.id) AS memberCount
+      (SELECT count(*) FROM members WHERE cookbook_id = c.id) AS memberCount,
+      (SELECT count(*) FROM recipes WHERE cookbook_id = c.id) AS recipeCount
     FROM cookbooks c JOIN users o ON o.id = c.owner_id JOIN members m ON m.cookbook_id = c.id AND m.user_id = ?`;
   const toCookbook = (row) => row && { ...row, personal: Boolean(row.personal) };
 

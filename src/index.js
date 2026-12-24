@@ -13,7 +13,7 @@ if (!ANTHROPIC_API_KEY) console.warn('Sin ANTHROPIC_API_KEY: solo se leerán web
 
 const db = openDb(DB_PATH);
 const extract = createAi({ apiKey: ANTHROPIC_API_KEY, model: AI_MODEL || undefined });
-const server = createApp({ db, password: INVITE_CODE, importRecipe: createImporter({ db, extract, fetchPage }) });
+const server = createApp({ db, inviteCode: INVITE_CODE, importRecipe: createImporter({ db, extract, fetchPage }) });
 server.listen(PORT, () => console.log(`Recetario en http://localhost:${PORT}`));
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

@@ -32,15 +32,45 @@ npm start
 
 Abre http://localhost:3000. La clave se crea en https://platform.claude.com. Tiene coste por uso; conviene poner un límite de gasto.
 
-## Usarlo en el móvil
+## Instalarlo en Proxmox con nginx
 
-Android solo instala la app si el servidor tiene **HTTPS**. Sirve cualquier alojamiento que admita Docker y un disco persistente:
+**1. Contenedor.** En Proxmox, *Create CT* con plantilla Debian 12 o 13, sin privilegios, 1 núcleo, 512 MB de memoria, 4 GB de disco e IP fija. Deja activado *Nesting*.
 
-1. Despliega el `Dockerfile` (puerto 3000).
-2. Define `INVITE_CODE` y `ANTHROPIC_API_KEY` como variables secretas. Usa un código largo.
-3. Monta un disco persistente en `/data`: ahí está la base de datos. Sin él, perderás las recetas al reiniciar.
-4. Abre la dirección en Chrome para Android, crea tu cuenta y elige **Instalar aplicación** en el menú.
-5. En cualquier app: **Compartir → Recetario**.
+**2. Aplicación.** Copia el proyecto al contenedor (por ejemplo, a `/root/recetario`) y ejecuta como root:
+
+```sh
+cd /root/recetario
+bash deploy/install.sh
+```
+
+Al terminar muestra la dirección interna y el código de invitación. Escribe la clave de IA en `/etc/recetario.env` y reinicia con `systemctl restart recetario`.
+
+**3. nginx.** Android solo instala la app si hay **HTTPS**.
+
+- *nginx normal:* usa `deploy/nginx.conf` cambiando el dominio y la IP. Después:
+
+  ```sh
+  ln -s /etc/nginx/sites-available/recetario /etc/nginx/sites-enabled/
+  nginx -t && systemctl reload nginx
+  certbot --nginx -d recetas.example.com
+  ```
+
+- *Nginx Proxy Manager:* crea un *Proxy Host* hacia la IP del contenedor, puerto 3000, esquema `http`. En *SSL*, pide el certificado y activa *Force SSL*. En *Advanced*, escribe:
+
+  ```nginx
+  client_max_body_size 25m;
+  proxy_read_timeout 240s;
+  ```
+
+**4. Móvil.** Abre la dirección en Chrome para Android, crea tu cuenta y elige **Instalar aplicación** en el menú. Desde entonces, en cualquier app: **Compartir → Recetario**.
+
+No abras el puerto 3000 en el router: solo debe llegar a él nginx.
+
+**Actualizar:** copia la versión nueva y ejecuta otra vez `bash deploy/install.sh`. Las recetas y la configuración se conservan.
+
+**Copias de seguridad:** todo está en `/var/lib/recetario`; una copia programada del contenedor en Proxmox lo incluye.
+
+También hay un `Dockerfile` (puerto 3000, datos en `/data`).
 
 ## Pruebas
 
