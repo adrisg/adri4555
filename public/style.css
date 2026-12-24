@@ -213,6 +213,14 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .recipe .cover { aspect-ratio: 4 / 3; max-height: 24rem; width: 100%; margin-bottom: 1.5rem; font-size: 8rem; }
 .facts { display: flex; flex-wrap: wrap; gap: .75rem 2rem; margin: 1.25rem 0; }
 .facts div { display: grid; }
+.macros { margin: 1.25rem 0; }
+.macros dl { display: grid; grid-template-columns: repeat(4, auto); gap: .5rem; max-width: 34rem; margin: 0; padding: .9rem 1rem; border-radius: 1.1rem; background: var(--soft); }
+.macros dt { color: var(--muted); font-size: .9rem; }
+.macros dd { margin: 0; font-size: 1.1rem; font-weight: 600; }
+.macros p { margin: .5rem 0 0; font-size: .95rem; }
+.macro-fields { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem .75rem; margin-top: .6rem; }
+.macro-fields label { font-weight: 500; }
+.people small { display: block; }
 .facts dt { color: var(--muted); font-size: .95rem; }
 .facts dd { margin: 0; font-size: 1.2rem; font-weight: 600; }
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem; margin: 1.6rem 0 .25rem; }

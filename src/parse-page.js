@@ -1,3 +1,4 @@
+import { cleanNutrition } from './nutrition.js';
 import { UserError } from './errors.js';
 import { Parser } from 'htmlparser2';
 
@@ -102,6 +103,23 @@ function httpUrl(value, base) {
   }
 }
 
+// schema.org da los valores por ración, como texto: «240 kcal», «9,5 g».
+function readNutrition(node) {
+  const data = list(node)[0];
+  if (!data || typeof data !== 'object') return null;
+  const number = (value) => {
+    const text = clean(value);
+    const match = /kj|kilojul/i.test(text) ? null : /\d+(?:[.,]\d{1,2})?(?!\d)/.exec(text);
+    return match ? Number(match[0].replace(',', '.')) : null;
+  };
+  return cleanNutrition({
+    calories: number(data.calories),
+    protein: number(data.proteinContent),
+    carbs: number(data.carbohydrateContent),
+    fat: number(data.fatContent),
+  }, false);
+}
+
 // Devuelve la receta si la web la publica como datos estructurados (schema.org), y además el texto para la IA.
 export function parsePage(html, pageUrl) {
   const page = scan(html);
@@ -137,6 +155,7 @@ export function parsePage(html, pageUrl) {
       ingredients,
       steps,
       notes: null,
+      nutrition: readNutrition(node.nutrition),
       language,
       image: (imageUrl && httpUrl(imageUrl, pageUrl)) || pageImage,
     };

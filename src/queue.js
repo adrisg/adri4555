@@ -19,10 +19,14 @@ export function createQueue({ db, importer }) {
         const old = db.recipe(job.recipeId, job.userId);
         if (old?.sourceUrl) {
           const fresh = await importer.readLink(old.sourceUrl, '', progress);
-          if (isWanted()) db.updateRecipe(old.id, { ...fresh, image: fresh.image ?? old.image });
+          if (isWanted()) {
+            db.updateRecipe(old.id, { ...fresh, image: fresh.image ?? old.image });
+            db.countRead(job.userId);
+          }
         }
       } else {
-        await importer.importRecipe(job.payload, target, progress, isWanted);
+        // Lo que falla o se descarta no cuenta para el límite.
+        if (await importer.importRecipe(job.payload, target, progress, isWanted)) db.countRead(job.userId);
       }
       db.removeJob(job.id);
     } catch (err) {
@@ -54,12 +58,14 @@ export function createQueue({ db, importer }) {
       kick();
     },
     add(job) {
+      db.requireReads(job.userId);
       if (db.jobs(job.userId).length >= MAX_PENDING) throw new UserError(429, 'Hay demasiadas recetas en cola. Espera a que se lean algunas.');
       const id = db.addJob(job);
       kick();
       return id;
     },
     retry(id) {
+      db.requireReads(db.job(id).userId);
       db.updateJob(id, { status: 'queued', error: null, attempts: 0 });
       kick();
     },

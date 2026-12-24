@@ -235,7 +235,7 @@ function openAdd() {
       if (text.value.trim()) submit(async () => ({ text: text.value }));
       else text.focus();
     },
-  }, text, cookbooks.length > 1 && el('label', {}, 'Guardar en', target), problem, read, pick, write, photo);
+  }, text, cookbooks.length > 1 && el('label', {}, 'Guardar en', target), !me.reads.unlimited && el('p', { className: 'muted', textContent: readsLeft() }), problem, read, pick, write, photo);
   const sheet = openSheet('Añadir receta', form);
 }
 
@@ -322,6 +322,7 @@ function openForm(title, detail, fields, action, submit) {
       },
     }, fields.map((f) => f.row), problem, button),
   );
+  return sheet;
 }
 
 function openNewUser() {
@@ -353,6 +354,45 @@ async function copyText(text, inside) {
   const done = document.execCommand('copy');
   area.remove();
   if (!done) throw new Error('copiar');
+}
+
+// ---------- Límite de lecturas ----------
+
+function readsLeft() {
+  const { unlimited, left, limit, extra } = me.reads;
+  if (unlimited) return null;
+  return `${left === 1 ? 'Te queda' : 'Te quedan'} ${plural(left, 'lectura automática', 'lecturas automáticas')}. Tienes ${limit} al mes${extra ? ` y ${extra} extra` : ''}.`;
+}
+const readsOf = ({ unlimited, used, limit, extra }) =>
+  (unlimited ? `${plural(used, 'lectura', 'lecturas')} este mes, sin límite` : `${used} de ${limit} lecturas este mes${extra ? `, ${extra} extra` : ''}`);
+const countField = (label, props) => field(label, { type: 'number', inputMode: 'numeric', min: 0, step: 1, ...props });
+
+function openDefaultReads(limit) {
+  const number = countField('Lecturas al mes', { value: limit });
+  openForm('Límite por defecto', 'Lo tienen todos los usuarios sin un límite propio. Los administradores no tienen límite.', [number], 'Guardar', async () => {
+    await send('PUT', '/reads', { limit: Number(number.input.value) });
+    await render();
+    say('Límite cambiado.');
+  });
+}
+
+function openUser(user, defaultLimit) {
+  const { ownLimit, extra } = user.reads;
+  const limit = countField('Lecturas al mes', { required: false, value: ownLimit ?? '', placeholder: `${defaultLimit}, el límite por defecto` });
+  const more = countField('Lecturas extra', { value: extra });
+  openForm(user.username, 'Las extra se gastan cuando se acaban las del mes, y no caducan.', [limit, more], 'Guardar', async () => {
+    await send('PUT', `/users/${user.id}/reads`, { limit: limit.input.value === '' ? null : Number(limit.input.value), extra: Number(more.input.value) });
+    await render();
+    say('Límite cambiado.');
+  }).append(el('button', {
+    className: 'quiet',
+    textContent: 'Hacer administrador',
+    onclick: attempt(async () => {
+      if (!(await ask(`¿Hacer administrador a ${user.username}?`, 'Podrá invitar, crear usuarios, cambiar los límites y nombrar a otros administradores.', 'Hacer administrador'))) return;
+      await send('POST', `/users/${user.id}/admin`);
+      await render();
+    }),
+  }));
 }
 
 async function openInvitation() {
@@ -458,27 +498,20 @@ function updateSection(first) {
 
 async function accountScreen() {
   const { username, isAdmin } = me.user;
-  const [users, invitations, { update }] = isAdmin ? await Promise.all([api('/users'), api('/invitations'), api('/update')]) : [[], [], {}];
+  const [users, invitations, { update }, { limit }] = isAdmin ? await Promise.all([api('/users'), api('/invitations'), api('/update'), api('/reads')]) : [[], [], {}, {}];
   const date = (ms) => new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'long' });
   return [
     el('div', { className: 'narrow' },
       el('h1', { textContent: username }),
       isAdmin && el('p', { className: 'muted', textContent: 'Administrador' }),
       el('p', { textContent: 'Para que te añadan a un recetario, di este nombre de usuario.' }),
+      !isAdmin && el('p', { textContent: readsLeft() }),
       isAdmin && el('section', {},
         el('h2', { textContent: 'Usuarios' }),
         el('ul', { className: 'people' }, users.map((u) => el('li', {},
           cover(u.username),
-          el('span', { textContent: u.username + (u.isAdmin ? ' (administrador)' : '') }),
-          !u.isAdmin && el('button', {
-            className: 'quiet',
-            textContent: 'Hacer admin',
-            onclick: attempt(async () => {
-              if (!(await ask(`¿Hacer administrador a ${u.username}?`, 'Podrá invitar, crear usuarios y nombrar a otros administradores.', 'Hacer administrador'))) return;
-              await send('POST', `/users/${u.id}/admin`);
-              await render();
-            }),
-          }),
+          el('span', {}, u.username + (u.isAdmin ? ' (administrador)' : ''), el('small', { className: 'muted', textContent: readsOf(u.reads) })),
+          !u.isAdmin && el('button', { className: 'quiet', textContent: 'Gestionar', onclick: () => openUser(u, limit) }),
         ))),
         invitations.length > 0 && el('h2', { textContent: 'Invitaciones sin usar' }),
         invitations.length > 0 && el('ul', { className: 'people' }, invitations.map((i) => el('li', {},
@@ -495,6 +528,7 @@ async function accountScreen() {
         el('div', { className: 'manage' },
           el('button', { onclick: attempt(openInvitation) }, icon('plus'), 'Invitar'),
           el('button', { className: 'quiet', textContent: 'Crear usuario', onclick: openNewUser }),
+          el('button', { className: 'quiet', textContent: `Límite por defecto: ${limit} al mes`, onclick: () => openDefaultReads(limit) }),
         ),
       ),
       update && updateSection(update),
@@ -871,6 +905,13 @@ const AUDIO = {
   fallo: ' No se ha podido escuchar el audio del vídeo.',
 };
 
+const MACROS = [
+  { key: 'calories', label: 'Calorías', field: 'Calorías (kcal)', unit: 'kcal' },
+  { key: 'protein', label: 'Proteínas', field: 'Proteínas (g)', unit: 'g' },
+  { key: 'carbs', label: 'Hidratos', field: 'Hidratos (g)', unit: 'g' },
+  { key: 'fat', label: 'Grasas', field: 'Grasas (g)', unit: 'g' },
+];
+
 async function recipeScreen(id) {
   const r = await api(`/recipes/${id}`);
   const facts = [
@@ -879,6 +920,13 @@ async function recipeScreen(id) {
     ['Cocción', minutes(r.cookMinutes)],
     ['Total', minutes(r.totalMinutes)],
   ].filter(([, value]) => value);
+  const macros = MACROS.filter(({ key }) => r.nutrition?.[key] != null);
+  const calculate = attempt(async () => {
+    say('Calculando las calorías…', { busy: true });
+    await send('POST', `/recipes/${id}/nutrition`);
+    if (location.hash === `#/receta/${id}`) await render();
+    say('Calorías calculadas.');
+  });
   const utensils = r.utensils?.length > 0 && el('p', { className: 'chips' }, r.utensils.map((name) => el('a', { className: 'chip', href: utensilLink(name), textContent: name })));
 
   return [
@@ -898,6 +946,9 @@ async function recipeScreen(id) {
       facts.length > 0 && el('dl', { className: 'facts' },
         facts.map(([name, value]) => el('div', {}, el('dt', { textContent: name }), el('dd', { textContent: value }))),
       ),
+      macros.length > 0 && el('section', { className: 'macros' },
+        el('dl', {}, macros.map(({ key, label, unit }) => el('div', {}, el('dt', { textContent: label }), el('dd', { textContent: `${r.nutrition[key]} ${unit}` })))),
+        el('p', { className: 'muted', textContent: r.nutrition.estimated ? 'Por ración. Es un cálculo aproximado de la IA.' : 'Por ración.' })),
       utensils,
       el('div', { className: 'columns' },
         el('section', {},
@@ -920,6 +971,7 @@ async function recipeScreen(id) {
       r.sources?.length > 0 && el('p', { className: 'muted', textContent: `Leída de: ${r.sources.join(', ')}.${AUDIO[r.audio] ?? ''}` }),
       el('div', { className: 'manage' },
         r.canEdit && el('a', { className: 'button quiet', href: `#/receta/${id}/editar`, textContent: 'Editar' }),
+        r.canEdit && r.ingredients.length > 0 && el('button', { className: 'quiet', textContent: macros.length ? 'Recalcular calorías' : 'Calcular calorías', onclick: calculate }),
         r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),
         r.sourceUrl && r.canEdit && el('button', {
           className: 'quiet',
@@ -976,6 +1028,7 @@ async function editScreen(id, bookId) {
   const ingredients = area('Ingredientes', join(r.ingredients), 8, 'Uno por línea. Puedes añadir (para la salsa)');
   const steps = area('Pasos', join(r.steps), 10, 'Uno por línea. Para separar partes, escribe por ejemplo: # Salsa');
   const utensils = me.utensils.map((name) => el('input', { type: 'checkbox', value: name, checked: r.utensils?.includes(name) ?? false }));
+  const macros = MACROS.map(({ key, field: label }) => [key, field(label, { type: 'number', inputMode: 'numeric', min: 0, step: 1, required: false, value: r.nutrition?.[key] ?? '' })]);
   const notes = area('Notas', r.notes ?? '', 3);
 
   let photo; // undefined deja la que hay, null la quita.
@@ -1012,6 +1065,7 @@ async function editScreen(id, bookId) {
             steps: split(steps.input.value),
             utensils: utensils.filter((u) => u.checked).map((u) => u.value),
             notes: notes.input.value,
+            nutrition: Object.fromEntries(macros.map(([key, f]) => [key, f.input.value === '' ? null : Number(f.input.value)])),
             photo,
           };
           const saved = id ? await send('PUT', `/recipes/${id}`, recipe) : await send('POST', `/cookbooks/${book.id}/recipes`, recipe);
@@ -1021,6 +1075,8 @@ async function editScreen(id, bookId) {
       },
       title.row, preview, file, ingredients.row, steps.row, summary.row, servings.row,
       el('div', { className: 'times' }, prep.row, cook.row, total.row),
+      el('fieldset', {}, el('legend', { textContent: 'Calorías y macros por ración' }),
+        el('div', { className: 'macro-fields' }, macros.map(([, f]) => f.row))),
       el('fieldset', {}, el('legend', { textContent: 'Utensilios' }),
         el('div', { className: 'chips' }, utensils.map((u) => el('label', { className: 'chip' }, u, u.value)))),
       notes.row,
@@ -1166,7 +1222,10 @@ async function calendarScreen(id) {
   function dish(entry) {
     const text = el('span', { className: 'dish-text' },
       el('strong', { textContent: entry.title }),
-      entry.minutes && el('span', { className: 'muted', textContent: minutes(entry.minutes) }));
+      (entry.minutes || entry.calories != null) && el('span', {
+        className: 'muted',
+        textContent: [minutes(entry.minutes), entry.calories != null && `${entry.calories} kcal`].filter(Boolean).join(' · '),
+      }));
     const content = [entry.recipeId && cover(entry.title, entry.image), text];
     return el('li', { className: entry.image ? 'dish pictured' : 'dish' },
       entry.recipeId ? el('a', { href: `#/receta/${entry.recipeId}` }, content) : el('div', {}, content),

@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { CALENDAR_TABLES, createCalendars } from './calendars.js';
+import { READS_TABLES, createReads } from './reads.js';
 import { detectUtensils, fold } from './utensils.js';
 
 // Texto por el que se busca una receta.
@@ -68,6 +69,7 @@ export function openDb(path) {
   `);
 
   db.exec(CALENDAR_TABLES);
+  db.exec(READS_TABLES);
   // Fotos puestas a mano. Su id es el hash del contenido, así que las copias de una receta comparten la misma.
   db.exec('CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, data BLOB NOT NULL)');
 
@@ -90,6 +92,10 @@ export function openDb(path) {
     }
   }
 
+  if (!all('PRAGMA table_info(users)').some((c) => c.name === 'read_limit')) {
+    // Sin límite propio (null) se usa el que haya por defecto.
+    db.exec('ALTER TABLE users ADD COLUMN read_limit INTEGER; ALTER TABLE users ADD COLUMN extra_reads INTEGER NOT NULL DEFAULT 0');
+  }
   if (!all('PRAGMA table_info(calendar_members)').some((c) => c.name === 'is_admin')) {
     db.exec('ALTER TABLE calendar_members ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
   }
@@ -133,6 +139,7 @@ export function openDb(path) {
 
   const api = {
     ...createCalendars({ get, all, run, transaction }),
+    ...createReads({ get, run, transaction }),
 
     // Cuentas
     findUser: (username) => get('SELECT * FROM users WHERE username = ?', username),
@@ -215,6 +222,7 @@ export function openDb(path) {
     updateRecipe(id, recipe) {
       run('UPDATE recipes SET data = ?, search = ? WHERE id = ?', JSON.stringify(recipe), searchText(recipe), id);
     },
+    setNutrition: (id, nutrition) => run("UPDATE recipes SET data = json_set(data, '$.nutrition', json(?)) WHERE id = ?", JSON.stringify(nutrition), id),
     copyRecipe(id, cookbookId, userId) {
       const { lastInsertRowid } = run(
         `INSERT INTO recipes (cookbook_id, added_by, source_url, data, search)

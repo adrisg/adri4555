@@ -8,6 +8,7 @@ import { createAuth, normalizeUsername } from './auth.js';
 import { REACTIONS } from './calendars.js';
 import { UserError } from './errors.js';
 import { sharedLink } from './import.js';
+import { EditedNutrition, editNutrition } from './nutrition.js';
 import { createUpdates } from './updates.js';
 import { UTENSILS } from './utensils.js';
 
@@ -45,6 +46,7 @@ const EditedRecipe = z.object({
   steps: Lines(200),
   utensils: z.array(z.enum(UTENSILS)).max(UTENSILS.length),
   notes: Optional(10_000),
+  nutrition: EditedNutrition.nullish(),
   // Sin foto se queda la que hubiera; null la quita.
   photo: z.base64().max(4_000_000).regex(/^\/9j\//).nullish(),
 });
@@ -57,6 +59,10 @@ const NewEntry = z.object({ day: Day, mealId: z.number().int(), recipeId: z.numb
 const Role = z.object({ isAdmin: z.boolean() });
 const Reaction = z.object({ reaction: z.enum(REACTIONS).nullable() });
 const BAD_RECIPE = 'Revisa la receta: hace falta un nombre, y hay algún dato no válido o demasiado largo.';
+const Limit = z.number().int().min(0).max(100_000);
+const DefaultReads = z.object({ limit: Limit });
+const UserReads = z.object({ limit: Limit.nullable(), extra: Limit });
+const BAD_LIMIT = 'Escribe un número entero, de 0 en adelante.';
 const Copy = z.object({ cookbookId: z.int() });
 const ImportBody = z.object({
   cookbookId: z.int().optional(),
@@ -69,7 +75,7 @@ const ImportBody = z.object({
     .optional(),
 });
 
-export function createApp({ db, queue, updates = createUpdates() }) {
+export function createApp({ db, queue, estimateNutrition, updates = createUpdates() }) {
   const auth = createAuth({ db });
 
   const cookieToken = (req) => /(?:^|;\s*)sesion=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
@@ -134,10 +140,13 @@ export function createApp({ db, queue, updates = createUpdates() }) {
 
   const savePhoto = (photo) => (photo ? db.addPhoto(Buffer.from(photo, 'base64')) : null);
 
+  const calculating = new Set(); // Cuentas con un cálculo en marcha: uno cada vez.
+
   const routes = [
     ['GET', '/me', ({ user }) => ({
       user,
       cookbooks: db.cookbooks(user.id),
+      reads: db.reads(user.id),
       utensils: UTENSILS,
       updateAvailable: user.isAdmin && Boolean(updates.status()?.news.length),
     })],
@@ -162,7 +171,19 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     }],
     ['GET', '/users', ({ user }) => {
       requireAdmin(user);
-      return db.users();
+      return db.users().map((u) => ({ ...u, reads: db.reads(u.id) }));
+    }],
+    ['GET', '/reads', ({ user }) => {
+      requireAdmin(user);
+      return { limit: db.defaultLimit() };
+    }],
+    ['PUT', '/reads', async ({ req, user }) => {
+      requireAdmin(user);
+      db.setDefaultLimit((await readBody(req, DefaultReads, BAD_LIMIT)).limit);
+    }],
+    ['PUT', '/users/:id/reads', async ({ req, user, ids: [id] }) => {
+      requireAdmin(user);
+      if (!db.setReads(Number(id), await readBody(req, UserReads, BAD_LIMIT))) throw new UserError(404, 'No hay ninguna cuenta así.');
     }],
     ['POST', '/users', async ({ req, user }) => {
       requireAdmin(user);
@@ -201,7 +222,7 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     ['POST', '/cookbooks/:id/recipes', async ({ req, user, ids: [id] }) => {
       const { photo, ...recipe } = await readBody(req, EditedRecipe, BAD_RECIPE);
       const cookbook = requireCookbook(id, user);
-      return db.addRecipe({ ...recipe, language: 'es', image: savePhoto(photo) }, { cookbookId: cookbook.id, userId: user.id });
+      return db.addRecipe({ ...recipe, nutrition: editNutrition(recipe.nutrition), language: 'es', image: savePhoto(photo) }, { cookbookId: cookbook.id, userId: user.id });
     }],
     // El id es el hash de la foto: solo lo conoce quien ha visto una receta que la lleva.
     ['GET', '/photos/:hash', ({ res, ids: [id] }) => {
@@ -338,8 +359,33 @@ export function createApp({ db, queue, updates = createUpdates() }) {
     }],
     ['PUT', '/recipes/:id', async ({ req, user, ids: [id] }) => {
       const { photo, ...edited } = await readBody(req, EditedRecipe, BAD_RECIPE);
-      const { language, image = null, sources, audio } = requireEditable(id, user);
-      db.updateRecipe(Number(id), { ...edited, language, image: photo === undefined ? image : savePhoto(photo), sources, audio, edited: true });
+      const { language, image = null, sources, audio, nutrition = null } = requireEditable(id, user);
+      db.updateRecipe(Number(id), {
+        ...edited,
+        nutrition: edited.nutrition === undefined ? nutrition : editNutrition(edited.nutrition, nutrition),
+        language,
+        image: photo === undefined ? image : savePhoto(photo),
+        sources,
+        audio,
+        edited: true,
+      });
+    }],
+    // Gasta una lectura, porque también usa la IA.
+    ['POST', '/recipes/:id/nutrition', async ({ user, ids: [id] }) => {
+      const recipe = requireEditable(id, user);
+      if (!recipe.ingredients.length) throw new UserError(400, 'Añade antes los ingredientes.');
+      if (calculating.has(user.id)) throw new UserError(429, 'Ya se está calculando otra receta. Espera un momento.');
+      db.requireReads(user.id);
+      calculating.add(user.id);
+      try {
+        const nutrition = await estimateNutrition(recipe);
+        db.countRead(user.id);
+        // Mientras tanto pueden haberla cambiado o borrado.
+        requireEditable(id, user);
+        db.setNutrition(recipe.id, nutrition);
+      } finally {
+        calculating.delete(user.id);
+      }
     }],
     ['POST', '/recipes/:id/reread', async ({ user, ids: [id] }) => {
       const recipe = requireEditable(id, user);

@@ -12,10 +12,10 @@ if (!ANTHROPIC_API_KEY) console.warn('Sin ANTHROPIC_API_KEY: solo se leerán web
 
 const db = openDb(DB_PATH);
 if (!db.users().some((u) => u.isAdmin)) console.warn('Aún no hay administrador. Créalo con: npm run admin');
-const extract = createAi({ apiKey: ANTHROPIC_API_KEY, model: AI_MODEL || undefined });
+const { extract, estimateNutrition } = createAi({ apiKey: ANTHROPIC_API_KEY, model: AI_MODEL || undefined });
 const importer = createImporter({ db, extract, fetchPage, readVideo: createVideoReader({ command: YTDLP_PATH || undefined, python: MEDIA_PYTHON, whisperDir: WHISPER_DIR }) });
 const queue = createQueue({ db, importer });
-const server = createApp({ db, updates: createUpdates(UPDATE_DIR), queue });
+const server = createApp({ db, estimateNutrition, updates: createUpdates(UPDATE_DIR), queue });
 queue.start();
 server.listen(PORT, () => console.log(`Recetario en http://localhost:${PORT}`));
 

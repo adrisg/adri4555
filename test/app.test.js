@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, mock, test } from 'node:test';
 import { createAuth, hashPassword } from '../src/auth.js';
 import { createAi } from '../src/ai.js';
 import { openDb } from '../src/db.js';
@@ -25,6 +25,7 @@ const TORTILLA = {
       name: 'Tortilla &amp;amp; cebolla',
       recipeYield: ['4', '4 raciones'],
       totalTime: 'PT1H10M',
+      nutrition: { calories: '310,4 kcal', proteinContent: '12 g', fatContent: 'poca' },
       image: { url: '/tortilla.jpg' },
       recipeIngredient: ['6 huevos', '500 g de  patatas'],
       recipeInstructions: [
@@ -37,6 +38,7 @@ const TORTILLA = {
 const AI_RECIPE = {
   title: 'Gazpacho', utensils: ['Batidora'], summary: null, servings: null, prepMinutes: 10, cookMinutes: null, totalMinutes: 10,
   ingredients: ['1 kg de tomates'], steps: ['Tritura.'], notes: null, language: 'es',
+  nutrition: { calories: 120, protein: 3, carbs: 14, fat: 6, estimated: true },
 };
 
 test('lee recetas con datos estructurados', () => {
@@ -44,6 +46,7 @@ test('lee recetas con datos estructurados', () => {
   assert.equal(recipe.title, 'Tortilla & cebolla');
   assert.equal(recipe.servings, '4 raciones');
   assert.equal(recipe.totalMinutes, 70);
+  assert.deepEqual(recipe.nutrition, { calories: 310, protein: 12, carbs: null, fat: null, estimated: false });
   assert.equal(recipe.image, 'https://web.example/tortilla.jpg');
   assert.deepEqual(recipe.ingredients, ['6 huevos', '500 g de patatas']);
   assert.deepEqual(recipe.steps, ['Pela las patatas.', 'Cuaja la tortilla.']);
@@ -170,7 +173,7 @@ test('petición a Claude: formato, resultado y errores', async () => {
     },
   });
   try {
-    const extract = createAi({ apiKey: 'prueba' });
+    const { extract, estimateNutrition } = createAi({ apiKey: 'prueba' });
     const { steps, ingredients, ...rest } = AI_RECIPE;
     const answer = { ...rest, ingredients: ingredients.map((text) => ({ text, use: null })), parts: [{ name: 'Gazpacho', steps }] };
     reply = message({ found: true, ...answer });
@@ -186,6 +189,11 @@ test('petición a Claude: formato, resultado y errores', async () => {
     const split = await extract({ text: 'hola' });
     assert.deepEqual(split.ingredients, ['500 g de pollo (para el pollo)', '1 yogur (para la salsa)', 'Perejil (para servir)']);
     assert.deepEqual(split.steps, ['# Pollo', 'Fríe el pollo.', '# Salsa', 'Bate el yogur.']);
+    reply = message({ found: true, ...answer, nutrition: { calories: 99999, protein: -1, carbs: null, fat: null, estimated: true } });
+    assert.equal((await extract({ text: 'hola' })).nutrition, null, 'lo imposible se descarta');
+    reply = message({ calories: 250.4, protein: 9.6, carbs: 30, fat: null, estimated: false });
+    assert.deepEqual(await estimateNutrition(AI_RECIPE), { calories: 250, protein: 10, carbs: 30, fat: null, estimated: true });
+    assert.match(sent.messages[0].content[0].text, /1 kg de tomates/);
     reply = message({ found: false, ...answer });
     await assert.rejects(extract({ text: 'hola' }), { status: 422 });
     reply = message({ found: true, ...answer }, 'refusal');
@@ -215,7 +223,7 @@ before(() => {
     fetchPage: page,
   });
   queue = createQueue({ db, importer });
-  server = createApp({ db, queue }).listen(0);
+  server = createApp({ db, queue, estimateNutrition: async () => ({ calories: 500, protein: 20, carbs: 50, fat: 25, estimated: true }) }).listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
 });
 after(() => server.close());
@@ -303,7 +311,7 @@ test('administradores y contraseñas', async () => {
   assert.deepEqual([created.status, created.cookie], [200, undefined], 'quien lo crea conserva su sesión');
   assert.equal((await call(boss, 'POST', '/users', nuevo)).status, 409);
   const listed = (await call(boss, 'GET', '/users')).body.find((u) => u.username === 'nuevo');
-  assert.deepEqual(Object.keys(listed), ['id', 'username', 'isAdmin']);
+  assert.deepEqual(Object.keys(listed), ['id', 'username', 'isAdmin', 'reads']);
   assert.equal(listed.isAdmin, false);
 
   assert.equal((await call(boss, 'POST', `/users/${plainUser.id}/admin`)).status, 200);
@@ -585,4 +593,83 @@ test('receta escrita a mano, con foto', async () => {
   assert.equal((await saved()).image, image, 'sin foto nueva se conserva');
   await ana('PUT', `/recipes/${id}`, { ...recipe, photo: null });
   assert.equal((await saved()).image, null);
+});
+
+test('límite de lecturas: por defecto, por cuenta y extra', async () => {
+  const boss = await newAdmin('lim-jefa');
+  const admin = (...args) => call(boss, ...args);
+  const [ana, luis] = await Promise.all(['lim-ana', 'lim-luis'].map(newAccount));
+  const reads = async (user) => (await user('GET', '/me')).body.reads;
+  const anaId = (await ana('GET', '/me')).body.user.id;
+  const read = async (user, text) => { const { status } = await user('POST', '/import', { text }); await queue.idle(); return status; };
+  assert.deepEqual([(await reads(ana)).left, (await reads(admin)).unlimited], [30, true]);
+  for (const [method, path, body] of [['GET', '/reads'], ['PUT', '/reads', { limit: 99 }], ['PUT', `/users/${anaId}/reads`, { limit: null, extra: 9 }]]) {
+    assert.equal((await ana(method, path, body)).status, 403, `${method} ${path}`);
+  }
+  for (const limit of [-1, 1.5, '3']) assert.equal((await admin('PUT', '/reads', { limit })).status, 400);
+
+  await admin('PUT', '/reads', { limit: 1 });
+  try {
+    assert.equal(await read(ana, 'mala'), 200);
+    assert.equal((await reads(ana)).left, 1, 'lo que falla no cuenta');
+    assert.equal(await read(ana, 'uno'), 200);
+    assert.equal(await read(ana, 'dos'), 429);
+    const failed = (await ana('GET', '/jobs')).body[0];
+    assert.equal((await ana('POST', `/jobs/${failed.id}/retry`)).status, 429);
+
+    // Las extra se gastan después de las del mes; borrar la receta no devuelve la lectura.
+    await admin('PUT', `/users/${anaId}/reads`, { limit: null, extra: 1 });
+    await ana('DELETE', `/recipes/${(await ana('GET', '/recipes')).body[0].id}`);
+    assert.equal(await read(ana, 'tres'), 200);
+    assert.deepEqual((({ left, extra, used }) => [left, extra, used])(await reads(ana)), [0, 0, 2]);
+    await admin('PUT', `/users/${anaId}/reads`, { limit: 5, extra: 0 });
+    assert.equal((await reads(ana)).left, 3);
+    assert.equal((await reads(luis)).left, 1, 'a los demás no les cambia');
+
+    // Lo que está en cola también ocupa.
+    let open;
+    gate = new Promise((resolve) => { open = resolve; });
+    assert.equal((await luis('POST', '/import', { text: 'uno' })).status, 200);
+    assert.equal((await luis('POST', '/import', { text: 'dos' })).status, 429);
+    open();
+    await queue.idle();
+    assert.equal((await reads(luis)).left, 0);
+    const month = 32 * 24 * 3600 * 1000;
+    mock.timers.enable({ apis: ['Date'], now: Date.now() + month });
+    try {
+      assert.equal(db.reads(anaId).left, 5, 'el mes siguiente se empieza de cero');
+    } finally {
+      mock.timers.reset();
+    }
+    for (const text of ['a', 'b']) assert.equal(await read(admin, text), 200);
+  } finally {
+    await admin('PUT', '/reads', { limit: 30 });
+  }
+});
+
+test('calorías y macros: calcular, corregir y conservar', async () => {
+  const [ana, otro] = await Promise.all(['mac-ana', 'mac-otro'].map(newAccount));
+  const recipe = await add(ana, { text: 'Gazpacho' });
+  assert.deepEqual(recipe.nutrition, AI_RECIPE.nutrition);
+  const path = `/recipes/${recipe.id}`;
+  const now = async () => (await ana('GET', path)).body.nutrition;
+  const edit = ({ title, summary, servings, prepMinutes, cookMinutes, totalMinutes, ingredients, steps, utensils, notes }) =>
+    ({ title, summary: summary ?? '', servings: servings ?? '', prepMinutes, cookMinutes, totalMinutes, ingredients, steps, utensils, notes: notes ?? '' });
+  const base = edit(recipe);
+  const same = { calories: 120, protein: 3, carbs: 14, fat: 6 };
+  await ana('PUT', path, base);
+  assert.deepEqual(await now(), AI_RECIPE.nutrition, 'si no se envían, se conservan');
+  await ana('PUT', path, { ...base, nutrition: same });
+  assert.equal((await now()).estimated, true);
+  await ana('PUT', path, { ...base, nutrition: { ...same, fat: 9 } });
+  assert.deepEqual(await now(), { ...same, fat: 9, estimated: false });
+  assert.equal((await ana('PUT', path, { ...base, nutrition: { ...same, fat: -1 } })).status, 400);
+  await ana('PUT', path, { ...base, nutrition: { calories: null, protein: null, carbs: null, fat: null } });
+  assert.equal(await now(), null);
+
+  assert.equal((await otro('POST', `${path}/nutrition`)).status, 404);
+  const { left } = (await ana('GET', '/me')).body.reads;
+  assert.equal((await ana('POST', `${path}/nutrition`)).status, 200);
+  assert.equal((await now()).calories, 500);
+  assert.equal((await ana('GET', '/me')).body.reads.left, left - 1);
 });

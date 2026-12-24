@@ -84,7 +84,7 @@ export function createCalendars({ get, all, run, transaction }) {
     entries: (id, from, to) =>
       all(
         `SELECT e.id, e.day, e.meal_id AS mealId, e.recipe_id AS recipeId, coalesce(json_extract(r.data, '$.title'), e.title) AS title,
-           json_extract(r.data, '$.image') AS image, json_extract(r.data, '$.totalMinutes') AS minutes, u.username AS addedBy,
+           json_extract(r.data, '$.image') AS image, json_extract(r.data, '$.totalMinutes') AS minutes, json_extract(r.data, '$.nutrition.calories') AS calories, u.username AS addedBy,
            (SELECT json_group_array(json_object('userId', x.user_id, 'username', y.username, 'reaction', x.reaction))
             FROM reactions x JOIN users y ON y.id = x.user_id WHERE x.entry_id = e.id) AS reactions
          FROM entries e LEFT JOIN recipes r ON r.id = e.recipe_id LEFT JOIN users u ON u.id = e.added_by
