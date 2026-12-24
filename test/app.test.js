@@ -175,11 +175,11 @@ test('petición a Claude: formato, resultado y errores', async () => {
     assert.deepEqual(sent.messages[0].content.map((c) => c.type), ['image', 'text']);
     reply = message({
       found: true, ...answer,
-      ingredients: [{ text: '500 g de pollo', use: 'el pollo' }, { text: '1 yogur', use: 'la salsa' }],
+      ingredients: [{ text: '500 g de pollo', use: 'el pollo' }, { text: '1 yogur', use: 'la salsa' }, { text: 'Perejil', use: 'Para servir' }],
       parts: [{ name: 'Pollo', steps: ['Fríe el pollo.'] }, { name: '# Salsa:', steps: ['Bate el yogur.', ' '] }, { name: 'Vacía', steps: [] }],
     });
     const split = await extract({ text: 'hola' });
-    assert.deepEqual(split.ingredients, ['500 g de pollo (para el pollo)', '1 yogur (para la salsa)']);
+    assert.deepEqual(split.ingredients, ['500 g de pollo (para el pollo)', '1 yogur (para la salsa)', 'Perejil (para servir)']);
     assert.deepEqual(split.steps, ['# Pollo', 'Fríe el pollo.', '# Salsa', 'Bate el yogur.']);
     reply = message({ found: false, ...answer });
     await assert.rejects(extract({ text: 'hola' }), { status: 422 });

@@ -48,7 +48,7 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
           video.frames.length && 'imágenes',
           video.comments.length && 'comentarios del autor',
         ].filter(Boolean);
-        return { ...(await extract({ text: limit(text), images: video.frames })), image: video.image, sources };
+        return { ...(await extract({ text: limit(text), images: video.frames })), image: video.image, sources, ...(video.audioFailed && { audioFailed: true }) };
       }
     }
 

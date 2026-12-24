@@ -129,9 +129,9 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .ingredients input:checked { border-color: var(--text); background: var(--text); }
 .ingredients input:checked::after { content: ''; width: .4rem; height: .75rem; margin-top: -.15rem; border: solid var(--bg); border-width: 0 2.5px 2.5px 0; rotate: 45deg; }
 .ingredients :checked + span { color: var(--muted); text-decoration: line-through; }
-.use { display: block; color: var(--muted); font-size: .95rem; }
 .part + .part { margin-top: 2rem; }
 .part h3 { margin: 0 0 1rem; font-size: 1.1rem; font-weight: 600; }
+.part h3:has(+ .ingredients) { margin-bottom: .25rem; }
 .steps { display: grid; gap: 1.25rem; margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .steps li { display: grid; grid-template-columns: 2.25rem 1fr; gap: .5rem; white-space: pre-line; counter-increment: step; }
 .steps li::before { content: counter(step); color: var(--muted); }

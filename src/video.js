@@ -82,19 +82,21 @@ export function createVideoReader({ command = 'yt-dlp', python, whisperDir } = {
         '--load-info-json', 'info.json', '--format', 'b[height<=960]/b/ba/bv*', '--max-filesize', '150M', '--output', 'video.%(ext)s',
       ], { ...options, cwd: dir, timeout: 45_000 });
       const file = (await readdir(dir)).find((name) => /^video\.(?!.*part$)/.test(name));
-      if (!file) return { frames: [], transcript: '' };
+      if (!file) return { frames: [], transcript: '', audioFailed: needsAudio };
       const args = [MEDIA_SCRIPT, file, needsAudio && whisperDir ? whisperDir : '-', ...(language ? [language] : [])];
       // Si se agota el tiempo al transcribir, los fotogramas ya guardados se aprovechan.
       const { stdout, stderr } = await oneAtATime(() => run(python, args, { ...options, cwd: dir, timeout: 100_000 }))
         .catch((err) => ({ stdout: err.stdout ?? '', stderr: err.stderr || reason(err) }));
       if (stderr.trim()) console.warn('Lectura parcial del vídeo:', stderr.trim().split('\n').at(-1));
-      const { transcript = '' } = Object.assign({}, ...stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
+      const heard = Object.assign({}, ...stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
+      const transcript = heard.transcript ?? '';
+      const audioFailed = Boolean(needsAudio && whisperDir) && heard.transcript === undefined;
       const names = (await readdir(dir)).filter((name) => /^fotograma-\d+\.jpg$/.test(name)).sort();
       const frames = await Promise.all(names.map(async (name) => ({ mediaType: 'image/jpeg', data: (await readFile(join(dir, name))).toString('base64') })));
-      return { frames: frames.filter((f) => f.data), transcript };
+      return { frames: frames.filter((f) => f.data), transcript, audioFailed };
     } catch (err) {
       console.warn('No se pudo ver el vídeo:', reason(err));
-      return { frames: [], transcript: '' };
+      return { frames: [], transcript: '', audioFailed: needsAudio };
     }
   }
 
@@ -129,7 +131,7 @@ export function createVideoReader({ command = 'yt-dlp', python, whisperDir } = {
       }
       const short = !(info.duration > MAX_WATCH_SECONDS) && !info.is_live;
       const spoken = base(info.language);
-      const { frames, transcript } = python && short
+      const { frames, transcript, audioFailed = false } = python && short
         ? await watch(dir, /^[a-z]{2}$/.test(spoken) ? spoken : null, !subtitles)
         : { frames: [], transcript: '' };
       return {
@@ -138,6 +140,7 @@ export function createVideoReader({ command = 'yt-dlp', python, whisperDir } = {
         comments: authorComments(info),
         subtitles,
         transcript,
+        audioFailed,
         frames,
         image,
       };

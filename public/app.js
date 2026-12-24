@@ -585,10 +585,16 @@ function stepParts(items) {
   return parts;
 }
 
-// Lo que va al final entre paréntesis, «(para la salsa)», se ve más suave que el ingrediente.
-function ingredientText(text) {
-  const [, main, use] = /^(.*\S)\s*\((para [^()]+)\)$/s.exec(text) ?? [null, text];
-  return el('span', {}, main, use && el('span', { className: 'use', textContent: use }));
+// Lo que va al final entre paréntesis, «(para la salsa)», agrupa los ingredientes bajo un título.
+function ingredientGroups(items) {
+  const groups = new Map([['', []]]); // Los que no dicen para qué son van primero, sin título.
+  for (const item of items) {
+    const [, name, use] = /^(.*\S)\s*\(para (?:para )?([^()]+)\)$/is.exec(item) ?? [null, item, ''];
+    const title = use && `Para ${use}`;
+    if (!groups.has(title)) groups.set(title, []);
+    groups.get(title).push(name);
+  }
+  return [...groups].filter(([, list]) => list.length);
 }
 
 async function recipeScreen(id) {
@@ -619,8 +625,10 @@ async function recipeScreen(id) {
         el('section', {},
           el('h2', { textContent: 'Ingredientes' }),
           r.ingredients.length
-            ? el('ul', { className: 'ingredients' },
-                r.ingredients.map((i) => el('li', {}, el('label', {}, el('input', { type: 'checkbox' }), ingredientText(i)))))
+            ? ingredientGroups(r.ingredients).map(([use, items]) => el('div', { className: 'part' },
+                use && el('h3', { textContent: use }),
+                el('ul', { className: 'ingredients' },
+                  items.map((i) => el('li', {}, el('label', {}, el('input', { type: 'checkbox' }), el('span', { textContent: i })))))))
             : el('p', { className: 'muted', textContent: 'La receta no traía los ingredientes.' }),
         ),
         el('section', {},
@@ -636,7 +644,7 @@ async function recipeScreen(id) {
           r.notes && el('p', { textContent: r.notes }),
         ),
       ),
-      r.sources?.length > 0 && el('p', { className: 'muted', textContent: `Leída de: ${r.sources.join(', ')}.` }),
+      r.sources?.length > 0 && el('p', { className: 'muted', textContent: `Leída de: ${r.sources.join(', ')}.${r.audioFailed ? ' No se ha podido escuchar el audio del vídeo.' : ''}` }),
       el('div', { className: 'manage' },
         r.canEdit && el('a', { className: 'button quiet', href: `#/receta/${id}/editar`, textContent: 'Editar' }),
         r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Ver receta original' }),

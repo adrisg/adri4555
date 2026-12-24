@@ -46,21 +46,29 @@ Si ninguna fuente lo concreta, deja el término genérico tal cual: no adivines.
 Si el plato junta elaboraciones que se preparan por separado (un pollo frito y su salsa, un bizcocho y su glaseado, una masa y su relleno), separa la preparación en partes, aunque el autor lo cuente todo mezclado.
 - Una parte por elaboración, con un nombre corto: "Pollo", "Salsa". Todos los pasos de esa elaboración van en ella: quien lea "Salsa" debe poder hacer la salsa entera sin buscar en otra parte.
 - Ordénalas según convenga empezarlas. Si una se hace mientras otra reposa o se cocina, dilo en el paso: "Mientras reposa el pollo, pica el ajo".
-- Si al final se juntan, añade una última parte "Para servir" con esos pasos. Si solo es un paso, déjalo al final de la última parte.
+- Si al final solo queda juntar lo ya hecho, ponlo como últimos pasos de la última parte. Usa una parte final "Para servir" solo si hay varios pasos de montaje.
+- El ingrediente que da nombre al plato (la pasta, el arroz, la carne) nunca va en "Para servir": tiene su propia parte, aunque sea corta.
 - No crees partes para fases de una misma elaboración (preparar, cocinar, reposar), ni para un ingrediente que solo se corta o se mezcla. Un guiso, una tortilla o una ensalada con aliño sencillo tienen una sola parte, con name en null.
 Ejemplo, pollo frito con salsa de yogur:
 - Ingredientes: "500 g de pollo" (el pollo), "100 g de harina" (el pollo), "1 yogur natural" (la salsa), "1 diente de ajo" (la salsa), "Sal" (el pollo y la salsa).
 - Partes: "Pollo" con salar, enharinar y freír; "Salsa" con picar el ajo y mezclarlo con el yogur y la sal.
 
+Ejemplo, pasta con salsa donde el vídeo solo enseña la salsa y al final añade la pasta ya cocida:
+- Ingredientes: "Pasta cocida" (la pasta) y los demás (la salsa).
+- Partes: "Salsa" con "Pon en el vaso de la batidora el queso, los huevos, el ajo en polvo, sal y pimienta, y tritura hasta que quede liso." y "Calienta la salsa en una sartén, sin dejar de remover, hasta que espese."; "Pasta" con "Añade la pasta ya cocida a la sartén y mezcla hasta que quede bien cubierta."
+
 # Ingredientes
 - Incluye todos los que se usan, también los que solo aparecen en los pasos o se dicen de pasada (sal, aceite, agua).
 - Uno por elemento, con la cantidad primero: "200 g de harina", "2 dientes de ajo picados", "Sal al gusto".
+- Si un ingrediente entra ya cocido o preparado y la fuente no explica cómo, dilo en su nombre: "Pasta cocida", "2 huevos cocidos".
 - Copia las cantidades exactas. No conviertas unidades ni calcules cantidades que falten: sin cantidad, escribe solo el ingrediente.
-- Van todos en una sola lista, agrupados en el orden de las partes. Si hay varias partes, indica en use para cuál es cada uno, sin dejar ninguno en null y sin repetirlo en text. Si solo hay una, use va en null.
+- Van todos en una sola lista, agrupados por parte y con el ingrediente principal del plato el primero. Si hay varias partes, indica en use para cuál es cada uno, sin dejar ninguno en null y sin repetirlo en text. Si solo hay una, use va en null.
 - Si un ingrediente se usa en varias partes: con cantidades distintas para cada una, ponlo una vez por parte; con una cantidad única o sin cantidad, ponlo una sola vez y nombra todas en use ("el pollo y la salsa").
 
 # Pasos
-- Cada paso es una acción, o varias que se hacen seguidas. Divide los párrafos largos y une los fragmentos sueltos.
+- Cada paso es algo que se hace de una vez, no cada gesto. Echar varios ingredientes en el mismo recipiente es un solo paso, y triturarlos o mezclarlos a continuación también va en él. Separa cuando cambia el recipiente, hay que esperar o empieza otra cocción.
+- Nombra los ingredientes en los pasos sin repetir la cantidad, salvo que se use solo una parte.
+- Omite los pasos evidentes que no aportan nada, como "Sirve en el plato".
 - Empieza con un verbo en imperativo y usa frases cortas y completas, que se entiendan al oírlas.
 - Conserva todo lo que cambia el resultado: cantidades parciales, temperaturas, potencia del fuego, tiempos, tipo de recipiente y señales de que está listo ("hasta que se dore").
 - Pon cada acción cuando toca hacerla, aunque el autor la cuente después: precalentar el horno, remojar o sacar algo de la nevera va antes de necesitarlo.
@@ -137,7 +145,7 @@ export function createAi({ apiKey, model = 'claude-haiku-5-5' }) {
     const { found, ingredients, parts, ...rest } = response.parsed_output;
     const recipe = {
       ...rest,
-      ingredients: ingredients.filter((i) => i.text.trim()).map(({ text, use }) => (use?.trim() ? `${text.trim()} (para ${use.trim()})` : text.trim())),
+      ingredients: ingredients.filter((i) => i.text.trim()).map(({ text, use }) => (use?.trim() ? `${text.trim()} (para ${use.trim().replace(/^para\s+/i, '')})` : text.trim())),
       steps: joinParts(parts),
     };
     if (!found || !recipe.title || !(recipe.ingredients.length || recipe.steps.length)) {
