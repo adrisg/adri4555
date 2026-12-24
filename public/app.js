@@ -667,6 +667,34 @@ function ingredientGroups(items) {
   return [...groups].filter(([, list]) => list.length);
 }
 
+// Los ingredientes por partes o, con el interruptor, todos en una lista. La elección vale para todas las recetas.
+function ingredientList(ingredients) {
+  // Las filas son siempre las mismas: al cambiar de vista se conserva lo que ya estaba marcado.
+  const groups = ingredientGroups(ingredients).map(([use, items]) => [
+    use,
+    items.map((i) => el('li', {}, el('label', {}, el('input', { type: 'checkbox' }), el('span', { textContent: i })))),
+  ]);
+  const part = (use, rows) => el('div', { className: 'part' }, use && el('h3', { textContent: use }), el('ul', { className: 'ingredients' }, rows));
+  const box = el('div');
+  const together = el('input', { type: 'checkbox', checked: localStorage.getItem('juntos') === 'si' });
+  together.setAttribute('role', 'switch');
+  const fill = () => box.replaceChildren(
+    ...(together.checked ? [part('', groups.flatMap(([, rows]) => rows))] : groups.map(([use, rows]) => part(use, rows))),
+  );
+  together.addEventListener('change', () => {
+    localStorage.setItem('juntos', together.checked ? 'si' : 'no');
+    fill();
+  });
+  fill();
+  return [
+    el('div', { className: 'section-head' },
+      el('h2', { textContent: 'Ingredientes' }),
+      groups.length > 1 && el('label', { className: 'switch' }, 'Todos juntos', together),
+    ),
+    box,
+  ];
+}
+
 async function recipeScreen(id) {
   const r = await api(`/recipes/${id}`);
   const facts = [
@@ -693,13 +721,8 @@ async function recipeScreen(id) {
       utensils,
       el('div', { className: 'columns' },
         el('section', {},
-          el('h2', { textContent: 'Ingredientes' }),
-          r.ingredients.length
-            ? ingredientGroups(r.ingredients).map(([use, items]) => el('div', { className: 'part' },
-                use && el('h3', { textContent: use }),
-                el('ul', { className: 'ingredients' },
-                  items.map((i) => el('li', {}, el('label', {}, el('input', { type: 'checkbox' }), el('span', { textContent: i })))))))
-            : el('p', { className: 'muted', textContent: 'La receta no traía los ingredientes.' }),
+          r.ingredients.length ? ingredientList(r.ingredients) : el('h2', { textContent: 'Ingredientes' }),
+          !r.ingredients.length && el('p', { className: 'muted', textContent: 'La receta no traía los ingredientes.' }),
         ),
         el('section', {},
           el('h2', { textContent: 'Pasos' }),
