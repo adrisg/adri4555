@@ -270,7 +270,7 @@ function showLogin(creating = Boolean(invitationCode())) {
       const body = { username: username.input.value, password: password.input.value };
       try {
         await send('POST', creating ? '/signup' : '/login', creating ? { ...body, code: code.input.value } : body);
-        if (invitationCode()) history.replaceState(null, '', '/');
+        if (invitationCode()) history.replaceState(history.state, '', '/');
         say();
         if (await render()) await processShared();
       } catch (err) {
@@ -433,7 +433,7 @@ async function openInvitation() {
     el('button', { className: 'quiet close', textContent: 'Cerrar', onclick: () => sheet.close() }),
   );
   sheet.addEventListener('close', attempt(async () => {
-    if (location.hash === '#/usuarios') await render();
+    if (shownHash === '#/usuarios') await render();
   }));
 }
 
@@ -581,7 +581,7 @@ function accountScreen() {
           onclick: attempt(async () => {
             await send('POST', '/logout');
             await caches.delete(SHARED);
-            history.replaceState(null, '', '/');
+            history.replaceState(history.state, '', '/');
             showLogin();
           }),
         }),
@@ -1677,6 +1677,7 @@ function showBar(page) {
 let turn = 0;
 async function render() {
   const mine = ++turn;
+  shownHash = location.hash;
   closeDialogs();
   const [, page = '', id, sub] = location.hash.split('/');
   let nodes;
@@ -1685,7 +1686,7 @@ async function render() {
     currentBook = me.cookbooks[0].id;
     // Quien ya ha entrado no necesita la invitación.
     if (page === 'invitacion') {
-      history.replaceState(null, '', '/');
+      history.replaceState(history.state, '', '/');
       say('Ya tienes una cuenta. Para usar la invitación, cierra antes la sesión.');
       return render();
     }
@@ -1732,9 +1733,53 @@ async function render() {
   return true;
 }
 
-addEventListener('hashchange', render);
+// ---------- Botón Atrás ----------
+// Debajo de la primera pantalla se deja una entrada de más en el historial (la 0), para que Atrás no cierre la app sin avisar.
+// Cada entrada lleva su posición: así se distingue volver atrás de abrir una pantalla nueva.
+
+let position = history.state?.i ?? 0;
+let shownHash = location.hash;
+let restoring = false;
+const isHome = (hash) => hash === '' || hash === '#/';
+history.replaceState({ i: position }, '');
+
+// Se añade al tocar algo: Chrome se salta las entradas creadas sin que nadie haya tocado la página.
+addEventListener('click', () => {
+  if (history.state?.i !== 0) return;
+  position = 1;
+  history.pushState({ i: 1 }, '');
+}, true);
+
+addEventListener('popstate', () => {
+  const at = history.state?.i;
+  if (at === undefined) return history.replaceState({ i: ++position }, ''); // Pantalla nueva.
+  if (restoring) {
+    restoring = false;
+    return;
+  }
+  const back = at < position;
+  const dialog = back && [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (dialog) {
+    // Con un panel abierto, Atrás solo cierra el panel.
+    dialog.close();
+    restoring = true;
+    history.go(position - at);
+    return;
+  }
+  position = at;
+  if (!back || at !== 0 || location.hash !== shownHash) return;
+  if (isHome(shownHash)) return say('Pulsa Atrás otra vez para salir.');
+  // Se abrió directamente en otra pantalla: antes de salir se pasa por las recetas.
+  history.replaceState(history.state, '', '/');
+  render();
+});
+addEventListener('hashchange', () => {
+  if (restoring || location.hash === shownHash) return;
+  render();
+});
+
 if (new URLSearchParams(location.search).get('error') === 'compartir') {
-  history.replaceState(null, '', '/');
+  history.replaceState(history.state, '', '/');
   say('No se ha podido recibir lo compartido. Compártelo otra vez.');
 }
 navigator.serviceWorker?.register('/sw.js').catch((err) => console.error(err));

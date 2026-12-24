@@ -21,8 +21,10 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
-html { scrollbar-gutter: stable; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 400 1.0625rem/1.5 Bricolage, system-ui, sans-serif; }
+/* El fondo va en html y a toda la altura: si no, al cambiar de pantalla asoma el gris del navegador bajo las páginas cortas. */
+html { min-height: 100%; overflow-y: scroll; background: var(--bg); scrollbar-color: var(--line) var(--bg); }
+::view-transition { background: var(--bg); }
+body { min-height: 100dvh; margin: 0; background: var(--bg); color: var(--text); font: 400 1.0625rem/1.5 Bricolage, system-ui, sans-serif; }
 main { max-width: 60rem; margin-inline: auto; padding: 1rem 1.25rem calc(var(--bar) + 2rem); }
 h1 { margin: 0; font-size: clamp(1.75rem, 7vw, 2.4rem); font-weight: 600; line-height: 1.05; letter-spacing: -.025em; text-wrap: balance; overflow-wrap: anywhere; }
 h2 { margin: 2.25rem 0 .75rem; font-size: 1.25rem; font-weight: 600; line-height: 1.2; letter-spacing: -.01em; }
