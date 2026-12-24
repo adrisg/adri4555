@@ -142,9 +142,9 @@ function ask(title, detail, action) {
 
 // Pone lo compartido en la cola del servidor y muestra el recetario, donde aparece su miniatura.
 async function importRecipe(payload) {
-  const { recipe, job } = await send('POST', '/import', payload);
+  const { recipe, added, job } = await send('POST', '/import', payload);
   if (recipe) {
-    say(`Esta receta ya estaba en «${recipe.cookbookName}».`);
+    say(added ? `Guardada en «${recipe.cookbookName}».` : `Esta receta ya estaba en «${recipe.cookbookName}».`);
     return go(`#/receta/${recipe.id}`);
   }
   await go(bookLink(job.cookbookId));

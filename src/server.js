@@ -135,6 +135,13 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     return calendar;
   }
 
+  // La misma receta, o una copia sin cambios, en ese recetario.
+  function existingCopy(cookbookId, recipe) {
+    if (recipe.cookbookId === cookbookId) return recipe;
+    const content = (r) => JSON.stringify([r.title, r.ingredients, r.steps]);
+    return (recipe.sourceUrl && db.findByUrl(cookbookId, recipe.sourceUrl))
+      || db.recipes(cookbookId).find((r) => content(r) === content(recipe));
+  }
   function copyTo(cookbookId, recipe, user) {
     const cookbook = requireCookbook(cookbookId, user);
     if (recipe.sourceUrl && db.findByUrl(cookbook.id, recipe.sourceUrl)) {
@@ -364,6 +371,14 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       const link = shared.images?.length ? null : sharedLink(shared);
       const text = [shared.title, shared.text, shared.url].map((t) => t?.trim()).filter(Boolean);
       if (!text.length && !shared.images?.length) throw new UserError(400, 'No ha llegado nada que leer.');
+      // Un enlace de esta misma app: se copia la receta tal cual, sin que la IA la vuelva a leer.
+      const own = link && /(?:\/r\/|#\/compartida\/)([0-9a-f]{32})\b/.exec(text.join('\n'));
+      const original = own && db.sharedRecipe(own[1]);
+      if (original) {
+        const saved = existingCopy(cookbook.id, original);
+        return saved ? { recipe: saved } : { recipe: db.copyRecipe(original.id, cookbook.id, user.id), added: true };
+      }
+      if (own && new URL(link).host === req.headers.host) requireShared(own[1]);
       const recipe = link && db.findByUrl(cookbook.id, link);
       if (recipe) return { recipe };
       const waiting = link && db.jobs(user.id).find((j) => j.link === link && j.cookbookId === cookbook.id);

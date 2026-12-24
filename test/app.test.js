@@ -725,3 +725,24 @@ test('compartir una receta con un enlace', async () => {
   assert.notEqual((await ana('POST', `/recipes/${id}/share`)).body.token, token, 'el enlace viejo no revive');
   assert.equal((await luis('GET', `/recipes/${copy.id}`)).status, 200);
 });
+
+test('un enlace de la propia app se copia sin leerlo con la IA', async () => {
+  const [ana, luis] = await Promise.all(['pro-ana', 'pro-luis'].map(newAccount));
+  const recipe = await add(ana, { text: 'Gazpacho' });
+  const { token } = (await ana('POST', `/recipes/${recipe.id}/share`)).body;
+  const { left } = (await luis('GET', '/me')).body.reads;
+  const send = (user, text) => user('POST', '/import', { text });
+
+  const first = (await send(luis, `Gazpacho:\nhttps://recetas.example/r/${token}`)).body;
+  assert.equal(first.added, true);
+  assert.deepEqual([first.recipe.steps, first.recipe.ingredients], [recipe.steps, recipe.ingredients]);
+  assert.notEqual(first.recipe.id, recipe.id);
+  // Otra vez, también con la dirección copiada del navegador, no la duplica.
+  const again = (await send(luis, `https://recetas.example/#/compartida/${token}`)).body;
+  assert.deepEqual([again.recipe.id, again.added], [first.recipe.id, undefined]);
+  assert.equal((await send(ana, `${base}/r/${token}`)).body.recipe.id, recipe.id, 'a quien la compartió le abre la suya');
+  assert.equal((await luis('GET', '/me')).body.reads.left, left, 'no gasta lecturas');
+
+  await ana('DELETE', `/recipes/${recipe.id}/share`);
+  assert.equal((await send(luis, `${base}/r/${token}`)).status, 404, 'si ya no se comparte, tampoco se lee a medias');
+});
