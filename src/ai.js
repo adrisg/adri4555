@@ -31,6 +31,11 @@ const RecipeSchema = z.object({
   })).describe('La preparación, dividida en las partes del plato'),
   utensils: z.array(z.enum(UTENSILS)).describe('Aparatos y recipientes de cocinado que usa la receta'),
   notes: z.string().nullable().describe('Consejos, sustituciones y conservación que dé la fuente'),
+  photo: z.object({
+    image: z.number().describe('Número de la imagen elegida'),
+    x: z.number().describe('Centro del plato en horizontal: 0 es el borde izquierdo y 100 el derecho'),
+    y: z.number().describe('Centro del plato en vertical: 0 es el borde de arriba y 100 el de abajo'),
+  }).nullable().describe('La imagen donde mejor se ve la comida. null si no hay imágenes o en ninguna se ve comida'),
   nutrition: NutritionSchema.nullable().describe('Valores de una ración. null solo si no hay ingredientes con los que calcularlos'),
   language: z.string().describe('Código del idioma de la receta, por ejemplo "es"'),
 });
@@ -109,6 +114,13 @@ En los dos casos:
 - Si no los da, estímalos tú con los ingredientes y pon estimated en true. Es la única parte de la receta que puedes calcular: no cambies por ello las cantidades, las raciones ni las notas.
 ${NUTRITION_RULES}
 
+# Foto
+Elige la imagen que servirá de miniatura de la receta. Lo importante es que se vea la comida:
+- Mejor el plato terminado, grande, nítido y bien iluminado. Si no sale terminado, la comida en el momento más apetecible de la preparación.
+- Evita las imágenes en las que manda una cara o un texto grande, las borrosas y las de ingredientes sueltos o recipientes vacíos. Si solo se ve el plato junto a una persona, vale.
+- x e y señalan el centro de la comida, no el de la imagen: la miniatura se recorta alrededor de ese punto.
+- Si en ninguna se ve comida, como en una captura con solo texto, pon null.
+
 # Fidelidad
 - Salvo en las calorías y macronutrientes, no inventes ni completes con lo que se suele hacer. Lo que no aparezca va como null o como lista vacía.
 - Los tiempos en minutos, solo si la fuente los da o son la suma directa de los que da.
@@ -167,10 +179,10 @@ export function createAi({ apiKey, model = 'claude-haiku-5-5' }) {
   }
 
   async function extract({ text, images = [] }) {
-    const content = images.map((img) => ({
-      type: 'image',
-      source: { type: 'base64', media_type: img.mediaType, data: img.data },
-    }));
+    const content = images.flatMap((img, i) => [
+      { type: 'text', text: `Imagen ${i + 1}:` },
+      { type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } },
+    ]);
     content.push({
       type: 'text',
       text: text ? `<contenido>\n${text}\n</contenido>\n\nExtrae la receta combinando el texto y las imágenes, si las hay.` : 'Extrae la receta de las imágenes.',

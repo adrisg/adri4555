@@ -51,12 +51,25 @@ function iconButton(name, label, onclick) {
   return button;
 }
 
+// Recorta la foto con la comida en el centro, o lo más cerca que se pueda sin dejar huecos.
+function centerOn(img, x, y) {
+  const { width, height } = img.getBoundingClientRect();
+  const scale = Math.max(width / img.naturalWidth, height / img.naturalHeight);
+  const place = (point, size, box) => {
+    const spare = size * scale - box;
+    return spare > 1 ? Math.min(1, Math.max(0, (point * size * scale - box / 2) / spare)) * 100 : 50;
+  };
+  img.style.objectPosition = `${place(x, img.naturalWidth, width)}% ${place(y, img.naturalHeight, height)}%`;
+}
+
 // Foto o, si no hay o no carga, la inicial sobre gris.
 function cover(name, image) {
   const box = el('span', { className: 'cover' }, [...name.trim()][0] ?? '?');
   box.setAttribute('aria-hidden', 'true');
   if (image) {
     const img = el('img', { src: image, alt: '', loading: 'lazy' });
+    const focus = /#foco=(\d+),(\d+)$/.exec(image);
+    if (focus) img.addEventListener('load', () => centerOn(img, focus[1] / 100, focus[2] / 100));
     img.addEventListener('error', () => img.remove());
     box.append(img);
   }

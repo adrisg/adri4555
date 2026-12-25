@@ -11,7 +11,7 @@ import av
 import numpy as np
 
 MAX_SECONDS = 300
-MAX_FRAMES = 20
+MAX_FRAMES = 19  # Con la portada, 20: a partir de ahí la IA no admite imágenes grandes.
 MIN_FREE_MB = 900
 
 

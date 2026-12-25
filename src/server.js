@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { createAuth, normalizeUsername } from './auth.js';
 import { REACTIONS } from './calendars.js';
 import { UserError } from './errors.js';
+import { imageType } from './fetch-page.js';
 import { sharedLink } from './import.js';
 import { EditedNutrition, editNutrition } from './nutrition.js';
 import { createUpdates } from './updates.js';
@@ -168,11 +169,11 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     if (!user.isAdmin) throw new UserError(403, 'Solo puede hacerlo un administrador.');
   }
 
-  const photoId = (image) => /^\/api\/photos\/([0-9a-f]{64})$/.exec(image ?? '')?.[1];
+  const photoId = (image) => /^\/api\/photos\/([0-9a-f]{64})(?:#|$)/.exec(image ?? '')?.[1];
   function sendPhoto(res, id) {
     const data = id && db.photo(id);
     if (!data) throw new UserError(404, 'No encontrado.');
-    res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
+    res.writeHead(200, { 'content-type': imageType(Buffer.from(data)) ?? 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
     res.end(data);
   }
 
@@ -186,7 +187,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     const { title, summary, servings, prepMinutes, cookMinutes, totalMinutes, ingredients, steps, utensils, notes, nutrition, language, sourceUrl, image } = requireShared(token);
     return {
       title, summary, servings, prepMinutes, cookMinutes, totalMinutes, ingredients, steps, utensils, notes, nutrition, language, sourceUrl,
-      image: photoId(image) ? `/api/shared/${token}/photo` : image,
+      image: photoId(image) ? `/api/shared/${token}/photo${/#.*$/.exec(image)?.[0] ?? ''}` : image,
     };
   }
   // La página del enlace lleva el nombre y la foto, para que WhatsApp y otras apps los enseñen.
@@ -200,7 +201,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
         'og:site_name': 'Recetario',
         'og:title': recipe.title,
         'og:description': recipe.summary ?? `${recipe.ingredients.length} ingredientes`,
-        'og:image': recipe.image ? new URL(recipe.image, origin).href : null,
+        'og:image': recipe.image ? new URL(recipe.image.replace(/#.*/, ''), origin).href : null,
       };
       const tags = Object.entries(meta).filter(([, value]) => value).map(([name, value]) => `  <meta property="${name}" content="${escapeHtml(value)}">\n`);
       html = html

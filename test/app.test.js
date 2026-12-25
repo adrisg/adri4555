@@ -180,12 +180,12 @@ test('petición a Claude: formato, resultado y errores', async () => {
   try {
     const { extract, estimateNutrition } = createAi({ apiKey: 'prueba' });
     const { steps, ingredients, ...rest } = AI_RECIPE;
-    const answer = { ...rest, ingredients: ingredients.map((text) => ({ text, use: null })), parts: [{ name: 'Gazpacho', steps }] };
+    const answer = { ...rest, photo: null, ingredients: ingredients.map((text) => ({ text, use: null })), parts: [{ name: 'Gazpacho', steps }] };
     reply = message({ found: true, ...answer });
-    assert.deepEqual(await extract({ text: 'hola', images: [{ mediaType: 'image/jpeg', data: 'AAAA' }] }), AI_RECIPE, 'una sola parte no lleva título');
+    assert.deepEqual(await extract({ text: 'hola', images: [{ mediaType: 'image/jpeg', data: 'AAAA' }] }), { ...AI_RECIPE, photo: null }, 'una sola parte no lleva título');
     assert.equal(sent.model, 'claude-haiku-5-5');
     assert.equal(sent.output_config.format.type, 'json_schema');
-    assert.deepEqual(sent.messages[0].content.map((c) => c.type), ['image', 'text']);
+    assert.deepEqual(sent.messages[0].content.map((c) => c.type), ['text', 'image', 'text']);
     reply = message({
       found: true, ...answer,
       ingredients: [{ text: '500 g de pollo', use: 'el pollo' }, { text: '1 yogur', use: 'la salsa' }, { text: 'Perejil', use: 'Para servir' }],
@@ -931,4 +931,52 @@ test('volver de una versión editada a la original', async () => {
   await ana('POST', `/recipes/${mine.id}/restore`);
   const restored = await get(mine.id);
   assert.deepEqual([restored.title, restored.same], ['Releída', db.anyRecipe(theirs.id).same]);
+});
+
+test('la miniatura es la imagen donde se ve la comida', async () => {
+  const own = openDb(':memory:');
+  const userId = own.createUser('ana', 'x');
+  const target = { userId, cookbookId: own.personalCookbook(userId).id };
+  const image = (n) => ({ mediaType: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, n]).toString('base64') });
+  let photo;
+  let seen;
+  const video = { title: 'Pollo', description: 'pollo', comments: [], subtitles: '', transcript: '', frames: [image(1), image(2)], image: 'https://i.example/caduca.jpg' };
+  const make = (fetchImage) => createImporter({
+    db: own, fetchPage: async () => { throw new UserError(422, 'no'); }, readVideo: async () => video, fetchImage,
+    extract: async ({ images }) => { seen = images.length; return { ...AI_RECIPE, photo }; },
+  });
+  const stored = (r) => Buffer.from(own.photo(r.image.slice(12, 76))).toString('base64');
+  const { importRecipe, readLink } = make(async () => image(9));
+
+  photo = { image: 3, x: 48.6, y: 130 };
+  const chosen = await readLink('https://youtu.be/uno');
+  assert.equal(seen, 3, 'la portada y los fotogramas');
+  assert.match(chosen.image, /^\/api\/photos\/[0-9a-f]{64}#foco=49,100$/);
+  assert.equal(stored(chosen), image(2).data);
+  assert.equal('photo' in chosen, false);
+  for (photo of [null, { image: 7, x: 1, y: 1 }]) assert.equal(stored(await readLink('https://youtu.be/dos')), image(9).data, 'si no se ve comida, la portada');
+  assert.equal((await make(async () => null).readLink('https://youtu.be/tres')).image, video.image);
+
+  photo = { image: 1, x: 50, y: 50 };
+  assert.equal(stored(await importRecipe({ images: [image(5)] }, target)), image(5).data, 'también con fotos compartidas');
+  photo = null;
+  assert.equal((await importRecipe({ images: [image(6)] }, target)).image, null);
+});
+
+test('las fotos elegidas no se borran al arrancar mientras se usen', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fotos-'));
+  try {
+    const file = join(dir, 'x.sqlite');
+    let own = openDb(file);
+    const userId = own.createUser('ana', 'x');
+    const [used, original, unused] = ['a', 'b', 'c'].map((t) => own.addPhoto(Buffer.from(t)));
+    own.addRecipe({ ...AI_RECIPE, image: `${used}#foco=10,20` }, { userId, cookbookId: own.personalCookbook(userId).id });
+    own.saveOriginal('https://a.example/', { ...AI_RECIPE, image: `${original}#foco=1,2` });
+    own.close();
+    own = openDb(file);
+    assert.deepEqual([used, original, unused].map((p) => Boolean(own.photo(p.slice(12)))), [true, true, false]);
+    own.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

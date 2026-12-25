@@ -144,9 +144,10 @@ export function openDb(path) {
     });
   }
   // Las fotos que ya no usa ninguna receta se limpian al arrancar.
-  db.exec(`DELETE FROM photos WHERE '${PHOTO_PATH}' || id NOT IN (
-    SELECT json_extract(data, '$.image') FROM recipes WHERE json_extract(data, '$.image') IS NOT NULL
-    UNION SELECT json_extract(base, '$.image') FROM recipes WHERE json_extract(base, '$.image') IS NOT NULL)`);
+  // El nombre puede llevar detrás dónde está el plato («#foco=50,70»).
+  const usedPhotos = [['data', 'recipes'], ['base', 'recipes'], ['data', 'originals']]
+    .map(([column, table]) => `SELECT substr(json_extract(${column}, '$.image'), 1, ${PHOTO_PATH.length + 64}) AS image FROM ${table}`);
+  db.exec(`DELETE FROM photos WHERE '${PHOTO_PATH}' || id NOT IN (SELECT image FROM (${usedPhotos.join(' UNION ')}) WHERE image IS NOT NULL)`);
 
   // Las recetas anteriores a los utensilios los reciben según lo que dicen sus pasos.
   for (const row of all("SELECT id, data FROM recipes WHERE json_type(data, '$.utensils') IS NULL")) {

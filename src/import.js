@@ -27,7 +27,20 @@ export function findUrl(text) {
 export const sharedLink = ({ text, url }) => findUrl(url) ?? findUrl(text);
 
 // target indica dónde guardar: { cookbookId, userId }.
-export function createImporter({ db, extract, fetchPage, readVideo = async () => null }) {
+export function createImporter({ db, extract, fetchPage, readVideo = async () => null, fetchImage = async () => null }) {
+  // Lee la receta y le pone la foto donde mejor se ve la comida, o la portada si no se ve en ninguna.
+  // Se guarda aquí porque las direcciones de Instagram y TikTok caducan.
+  async function extractWithPhoto(text, images, { coverUrl = null, hasCover = false } = {}) {
+    const { photo, ...recipe } = await extract({ text, images });
+    const chosen = images[photo?.image - 1];
+    if (chosen) {
+      const percent = (n) => Math.min(100, Math.max(0, Math.round(n)));
+      return { ...recipe, image: `${savePhoto(chosen)}#foco=${percent(photo.x)},${percent(photo.y)}` };
+    }
+    return { ...recipe, image: hasCover ? savePhoto(images[0]) : coverUrl };
+  }
+  const savePhoto = ({ data }) => db.addPhoto(Buffer.from(data, 'base64'));
+
   // Se guarda aparte lo leído de cada enlace, para dárselo tal cual a quien lo pida otra vez.
   function keep(link, recipe) {
     db.saveOriginal(link, recipe);
@@ -54,7 +67,9 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
           video.frames.length && 'imágenes',
           video.comments.length && 'comentarios del autor',
         ].filter(Boolean);
-        return keep(link, { ...(await extract({ text: limit(text), images: video.frames })), image: video.image, sources, ...(video.audio && { audio: video.audio }) });
+        const cover = video.image && (await fetchImage(video.image));
+        const recipe = await extractWithPhoto(limit(text), cover ? [cover, ...video.frames] : video.frames, { coverUrl: video.image, hasCover: Boolean(cover) });
+        return keep(link, { ...recipe, sources, ...(video.audio && { audio: video.audio }) });
       }
     }
 
@@ -64,15 +79,15 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
     } catch (err) {
       // Si la página no se deja leer pero el mensaje compartido trae la receta, sirve igual.
       if (!(err instanceof UserError) || sharedText.length < MIN_TEXT) throw err;
-      return { ...(await extract({ text: limit(sections({ mensaje_compartido: sharedText })) })), image: null };
+      return await extractWithPhoto(limit(sections({ mensaje_compartido: sharedText })), []);
     }
     const title = page.recipe?.title ?? page.title;
     progress({ ...(title && { title: title.slice(0, 200) }), image: page.recipe?.image ?? page.image });
     if (!page.recipe) {
       const text = sections({ mensaje_compartido: sharedText, pagina: page.text });
+      const cover = isVideoUrl(link) && page.image && (await fetchImage(page.image));
       return keep(link, {
-        ...(await extract({ text: limit(text) })),
-        image: page.image,
+        ...(await extractWithPhoto(limit(text), cover ? [cover] : [], { coverUrl: page.image, hasCover: Boolean(cover) })),
         // Que se note cuando de un vídeo solo se ha podido leer el texto.
         ...(isVideoUrl(link) && { sources: ['texto de la página'] }),
       });
@@ -83,7 +98,7 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
     const known = { mensaje_compartido: sharedText, datos_de_la_receta: JSON.stringify(data) };
     const full = sections({ ...known, pagina: page.text });
     try {
-      return keep(link, { ...keepDetail(await extract({ text: full.length > MAX_TEXT ? sections(known) : full }), page.recipe), image });
+      return keep(link, { ...keepDetail(await extractWithPhoto(full.length > MAX_TEXT ? sections(known) : full, []), page.recipe), image });
     } catch (err) {
       if (!(err instanceof UserError)) throw err;
       console.warn('Receta guardada sin IA:', err.message);
@@ -94,13 +109,13 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
   async function importRecipe({ title = '', text = '', url = '', images = [] }, target, progress, isWanted = () => true) {
     // Si se descarta mientras se lee, el resultado ya no se guarda.
     const save = (recipe, sourceUrl) => (isWanted() ? db.addRecipe(recipe, { ...target, sourceUrl }) : null);
-    if (images.length) return save(await extract({ images, text: join(title, text) }));
+    if (images.length) return save(await extractWithPhoto(join(title, text), images));
 
     const link = sharedLink({ text, url });
     const sharedText = join(title, text.replace(/https?:\/\/\S+/gi, ''));
     if (!link) {
       if (!sharedText) throw new UserError(400, 'No ha llegado nada que leer.');
-      return save(await extract({ text: limit(sharedText) }));
+      return save(await extractWithPhoto(limit(sharedText), []));
     }
     const known = () => db.findByUrl(target.cookbookId, link);
     if (known()) return known();

@@ -11,6 +11,7 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 - **Cada enlace se lee una vez:** la lectura original se guarda aparte, y se reutiliza sin gastar IA aunque la receta se edite o se borre. Volver a leerlo es cosa de los administradores; los demás lo piden desde la receta.
 - **La misma receta en varios recetarios** es una sola hasta que alguien edita la suya. La versión editada cuelga de la original, y se puede volver a ella.
 - **Todas las recetas:** los administradores ven en Cuenta → Recetas las originales y las modificadas de todas las cuentas.
+- **Miniaturas con la comida:** de los vídeos y las fotos compartidas, la IA elige la imagen donde mejor se ve el plato y se recorta alrededor de él. Se guarda en el servidor, así que no caduca.
 - **Compartir:** cada receta puede tener un enlace para verla sin cuenta. Quien tiene cuenta puede guardarse una copia. El enlace se quita cuando se quiera.
 - **Calorías y macros:** por ración, de la fuente o calculadas por la IA. Se pueden corregir a mano.
 - **Límite de lecturas:** cada usuario puede leer 30 recetas al mes con la IA. Los administradores, que no tienen límite, cambian ese número para todos o para cada uno, y pueden dar lecturas extra.
