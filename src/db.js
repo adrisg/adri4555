@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { CALENDAR_TABLES, createCalendars } from './calendars.js';
+import { baseLanguage } from './languages.js';
 import { READS_TABLES, createReads } from './reads.js';
 import { detectUtensils, fold } from './utensils.js';
 
@@ -103,6 +104,8 @@ export function openDb(path) {
 
   // Cada texto se traduce una vez a cada idioma, y sirve para todos los recetarios que tengan esa misma receta.
   db.exec('CREATE TABLE IF NOT EXISTS translations (hash TEXT NOT NULL, language TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (hash, language))');
+  // Las que un administrador ha decidido no traducir.
+  db.exec('CREATE TABLE IF NOT EXISTS untranslated (hash TEXT PRIMARY KEY)');
 
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
@@ -336,6 +339,14 @@ export function openDb(path) {
       run('INSERT OR REPLACE INTO translations VALUES (?, ?, ?)', textHash(recipe), language, JSON.stringify(translated));
       run('UPDATE recipes SET search = ? WHERE same = ?', searchText(recipe), recipe.same);
     },
+    // Recetas en otro idioma que esperan a que un administrador las traduzca al español. Cada una sale una vez.
+    pendingTranslations: () =>
+      all(`SELECT max(id) AS id, source_url AS sourceUrl, data FROM recipes WHERE json_extract(data, '$.language') NOT LIKE 'es%' GROUP BY same ORDER BY 1 DESC`)
+        .map(({ data, ...row }) => ({ ...row, recipe: JSON.parse(data) }))
+        .filter(({ recipe }) => ![null, 'es'].includes(baseLanguage(recipe.language))
+          && !get("SELECT 1 FROM translations WHERE hash = ?1 AND language = 'es' UNION SELECT 1 FROM untranslated WHERE hash = ?1", textHash(recipe)))
+        .map(({ id, sourceUrl, recipe }) => ({ id, sourceUrl, title: recipe.title, image: recipe.image, language: baseLanguage(recipe.language) })),
+    skipTranslation: (recipe) => run('INSERT OR IGNORE INTO untranslated VALUES (?)', textHash(recipe)),
     // En qué otros recetarios suyos está la misma receta.
     alsoIn: (id, userId) =>
       all(`SELECT c.name FROM recipes r JOIN cookbooks c ON c.id = r.cookbook_id JOIN members m ON m.cookbook_id = c.id AND m.user_id = ?

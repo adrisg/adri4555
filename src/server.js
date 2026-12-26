@@ -186,10 +186,24 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     res.end(data);
   }
 
+  const translating = new Set(); // Cuentas con una traducción en marcha: una cada vez.
   // La traducción guardada al idioma de quien la ve, si la receta está en otro.
   const translationFor = (recipe, user) => (needsTranslation(recipe, user) ? db.translation(recipe, user.language) : null);
   const needsTranslation = (recipe, user) => ![null, user.language].includes(baseLanguage(recipe.language));
   const withTitle = (user) => (recipe) => ({ ...recipe, title: translationFor(recipe, user)?.title ?? recipe.title });
+
+  async function translateTo(recipe, language, user) {
+    if (translating.has(user.id)) throw new UserError(429, 'Ya se está traduciendo otra receta. Espera un momento.');
+    db.requireReads(user.id);
+    translating.add(user.id);
+    try {
+      const translated = await translate(recipe, language);
+      db.countRead(user.id);
+      db.saveTranslation(recipe, language, translated);
+    } finally {
+      translating.delete(user.id);
+    }
+  }
 
   function requireShared(token) {
     const recipe = db.sharedRecipe(token);
@@ -229,7 +243,6 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
   const savePhoto = (photo) => (photo ? db.addPhoto(Buffer.from(photo, 'base64')) : null);
 
   const calculating = new Set(); // Cuentas con un cálculo en marcha: uno cada vez.
-  const translating = new Set();
 
   const routes = [
     ['GET', '/me', ({ user }) => ({
@@ -239,6 +252,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
       utensils: UTENSILS,
       languages: LANGUAGES,
       requests: user.isAdmin ? db.rereadRequests().length : 0,
+      pendingTranslations: user.isAdmin ? db.pendingTranslations().length : 0,
       updateAvailable: user.isAdmin && Boolean(updates.status()?.news.length),
     })],
     ['POST', '/logout', ({ req, res }) => {
@@ -484,16 +498,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
       const recipe = requireRecipe(id, user);
       if (!needsTranslation(recipe, user)) throw new UserError(400, 'La receta ya está en tu idioma.');
       if (translationFor(recipe, user)) return;
-      if (translating.has(user.id)) throw new UserError(429, 'Ya se está traduciendo otra receta. Espera un momento.');
-      db.requireReads(user.id);
-      translating.add(user.id);
-      try {
-        const translated = await translate(recipe, user.language);
-        db.countRead(user.id);
-        db.saveTranslation(recipe, user.language, translated);
-      } finally {
-        translating.delete(user.id);
-      }
+      await translateTo(recipe, user.language, user);
     }],
     // Gasta una lectura, porque también usa la IA.
     ['POST', '/recipes/:id/nutrition', async ({ user, ids: [id] }) => {
@@ -534,6 +539,20 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     ['GET', '/admin/recipes', ({ user }) => {
       requireAdmin(user);
       return db.everyRecipe();
+    }],
+    ['GET', '/admin/translations', ({ user }) => {
+      requireAdmin(user);
+      return db.pendingTranslations();
+    }],
+    // Al español, que es el idioma con el que empiezan todas las cuentas.
+    ['POST', '/admin/recipes/:id/translate', async ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      const recipe = requireAny(db.anyRecipe(Number(id)));
+      if (!db.translation(recipe, 'es')) await translateTo(recipe, 'es', user);
+    }],
+    ['DELETE', '/admin/recipes/:id/translate', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      db.skipTranslation(requireAny(db.anyRecipe(Number(id))));
     }],
     ['GET', '/admin/recipes/:id', ({ user, ids: [id] }) => {
       requireAdmin(user);

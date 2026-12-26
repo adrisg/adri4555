@@ -1043,3 +1043,31 @@ test('traducir una receta al idioma de cada usuario', async () => {
   await ana('POST', `/recipes/${id}/restore`);
   assert.equal((await get(ana, id)).translation.title, 'Soup (es)', 'al volver a la original vuelve su traducción');
 });
+
+test('los administradores deciden qué recetas se traducen al español', async () => {
+  const boss = await newAdmin('tra-jefa');
+  const admin = (...args) => call(boss, ...args);
+  const ana = await newAccount('tra-ana');
+  const book = (await ana('GET', '/me')).body.cookbooks[0].id;
+  const make = async (title, language) => (await ana('POST', `/cookbooks/${book}/recipes`, { title, language, summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: null, ingredients: ['x'], steps: ['y'], utensils: [], notes: '' })).body.id;
+  const english = await make('Tra bread', 'en');
+  const french = await make('Tra pain', 'fr');
+  await make('Tra pan', 'es');
+  const casa = (await ana('POST', '/cookbooks', { name: 'Tra' })).body.id;
+  await ana('POST', `/recipes/${english}/copy`, { cookbookId: casa });
+  const pending = async () => (await admin('GET', '/admin/translations')).body.filter((r) => r.title.startsWith('Tra ')).map((r) => [r.title, r.language]);
+  assert.deepEqual((await pending()).sort(), [['Tra bread', 'en'], ['Tra pain', 'fr']], 'las copias salen una vez');
+  assert.equal((await ana('GET', '/me')).body.pendingTranslations, 0);
+  assert.ok((await admin('GET', '/me')).body.pendingTranslations >= 2);
+  assert.equal((await ana('GET', '/admin/translations')).status, 403);
+  for (const method of ['POST', 'DELETE']) assert.equal((await ana(method, `/admin/recipes/${english}/translate`)).status, 403);
+
+  const { left } = (await ana('GET', '/me')).body.reads;
+  assert.equal((await admin('POST', `/admin/recipes/${english}/translate`)).status, 200);
+  assert.equal((await ana('GET', `/recipes/${english}`)).body.translation.title, 'Tra bread (es)');
+  assert.equal((await ana('GET', '/me')).body.reads.left, left);
+  assert.deepEqual(await pending(), [['Tra pain', 'fr']]);
+  assert.equal((await admin('DELETE', `/admin/recipes/${french}/translate`)).status, 200);
+  assert.deepEqual(await pending(), []);
+  assert.equal((await ana('POST', `/recipes/${french}/translate`)).status, 200, 'quien la tiene aún puede traducirla');
+});

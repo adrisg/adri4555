@@ -577,12 +577,17 @@ function accountTabs(page) {
     users.classList.add('news-dot');
     users.setAttribute('aria-label', 'Usuarios, hay peticiones');
   }
+  const recipes = tab('Recetas', 'todas');
+  if (me.pendingTranslations) {
+    recipes.classList.add('news-dot');
+    recipes.setAttribute('aria-label', 'Recetas, hay algunas sin traducir');
+  }
   const app = tab('App', 'app');
   if (me.updateAvailable) {
     app.classList.add('news-dot');
     app.setAttribute('aria-label', 'App, hay una versión nueva');
   }
-  const tabs = el('nav', { className: 'views account-tabs' }, tab('Mi cuenta', 'cuenta'), users, tab('Recetas', 'todas'), app);
+  const tabs = el('nav', { className: 'views account-tabs' }, tab('Mi cuenta', 'cuenta'), users, recipes, app);
   tabs.setAttribute('aria-label', 'Cuenta');
   return tabs;
 }
@@ -591,7 +596,18 @@ function accountTabs(page) {
 const placeName = ({ addedBy, cookbookName, owner }) => `${addedBy ?? 'Cuenta borrada'} · ${cookbookName}${owner === addedBy ? '' : `, de ${owner}`}`;
 const every = { tab: 'originals', text: '' };
 async function everyScreen() {
-  const all = await api('/admin/recipes');
+  const [all, pending] = await Promise.all([api('/admin/recipes'), api('/admin/translations')]);
+  const translateNow = (recipe) => attempt(async () => {
+    say(`Traduciendo «${recipe.title}»…`, { busy: true });
+    await send('POST', `/admin/recipes/${recipe.id}/translate`);
+    if (location.hash === '#/todas') await render();
+    say('Traducida al español.');
+  });
+  const leave = (recipe) => attempt(async () => {
+    await send('DELETE', `/admin/recipes/${recipe.id}/translate`);
+    await render();
+    say('Se queda en su idioma. Quien quiera podrá traducirla desde la receta.');
+  });
   const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const list = el('ul', { className: 'grid' });
   const none = el('p', { className: 'muted' });
@@ -627,7 +643,19 @@ async function everyScreen() {
   search.addEventListener('input', () => { every.text = search.value; fill(); });
   fill();
   return [
-    el('div', { className: 'narrow' }, accountTabs('todas'), el('h1', { textContent: 'Todas las recetas' })),
+    el('div', { className: 'narrow' }, accountTabs('todas'), el('h1', { textContent: 'Todas las recetas' }),
+      pending.length > 0 && el('section', {},
+        el('h2', { textContent: `En otro idioma (${pending.length})` }),
+        el('ul', { className: 'requests' }, pending.map((q) => el('li', {},
+          cover(q.title, q.image),
+          el('div', {},
+            el('strong', { textContent: q.title }),
+            el('small', { className: 'muted' }, `En ${languageName(q.language)} · `, el('a', { href: `#/todas/${q.id}`, textContent: 'ver receta' })),
+            el('div', { className: 'answers' },
+              el('button', { textContent: 'Traducir', onclick: translateNow(q) }),
+              el('button', { className: 'quiet', textContent: 'Dejar así', onclick: leave(q) })),
+          ),
+        ))))),
     el('div', { className: 'views two' }, choices.map(({ button }) => button)),
     about,
     el('div', { className: 'search' }, icon('search'), search),
@@ -1949,9 +1977,9 @@ function showBar(page) {
     return link;
   };
   const account = tab('user', 'Cuenta', '#/cuenta', ['cuenta', 'usuarios', 'todas', 'app'].includes(page));
-  if (me.updateAvailable || me.requests) {
+  if (me.updateAvailable || me.requests || me.pendingTranslations) {
     account.classList.add('news-dot');
-    account.setAttribute('aria-label', `Cuenta: ${me.requests ? 'hay peticiones' : 'hay una versión nueva'}`);
+    account.setAttribute('aria-label', `Cuenta: ${me.requests ? 'hay peticiones' : me.pendingTranslations ? 'hay recetas sin traducir' : 'hay una versión nueva'}`);
   }
   const add = iconButton('plus', 'Añadir receta', openAdd);
   add.className = 'primary';
