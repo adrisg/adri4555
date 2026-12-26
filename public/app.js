@@ -1,8 +1,9 @@
+import { changeScreen, feelPresses, pager, present, slideTabs } from '/motion.js';
+
 const view = document.querySelector('#view');
 const toast = document.querySelector('#toast');
 const bar = document.querySelector('#bar');
 const SHARED = 'compartido';
-const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 // ---------- Utilidades ----------
 
@@ -89,11 +90,34 @@ let toastTimer;
 function say(message, { busy = false, sticky = busy, actions = [] } = {}) {
   clearTimeout(toastTimer);
   toast.hidden = !message;
-  toast.replaceChildren(...(message ? [busy && el('span', { className: 'spinner' }), el('span', { textContent: message }), ...actions].filter(Boolean) : []));
+  // Al ocultarse conserva el texto, para que no se vacíe mientras se va.
+  if (message) toast.replaceChildren(...[busy && el('span', { className: 'spinner' }), el('span', { textContent: message }), ...actions].filter(Boolean));
   if (message && !sticky) toastTimer = setTimeout(() => say(), 5000);
 }
 
+// Lo que hará falta se pide ya al apoyar el dedo en un enlace, sin esperar a que se levante.
+const early = new Map();
+function warm(hash) {
+  const [, page, id, sub] = hash.split('/');
+  const paths = ['/me', page === 'receta' && id && !sub && `/recipes/${id}`, page === 'descubrir' && id && `/discover/${id}`].filter(Boolean);
+  for (const path of paths) {
+    const found = api(path);
+    found.catch(() => {}); // Si falla, lo dirá quien lo necesite.
+    early.set(path, { found, until: performance.now() + 1500 });
+  }
+}
+addEventListener('pointerdown', (e) => {
+  const link = e.isPrimary && !e.button && e.target.closest?.('a[href^="#/"]');
+  if (link) warm(link.getAttribute('href'));
+}, { passive: true });
+
 async function api(path, options = {}) {
+  const ready = early.get(path);
+  if (options.method && options.method !== 'GET') early.clear(); // Lo pedido antes de un cambio ya no vale.
+  else if (ready) {
+    early.delete(path);
+    if (performance.now() < ready.until) return ready.found;
+  }
   let res;
   try {
     res = await fetch(`/api${path}`, {
@@ -126,14 +150,7 @@ function openSheet(title, ...content) {
   const heading = el('h2', { textContent: title, id: 'sheet-title' });
   const sheet = el('dialog', { className: 'sheet' }, heading, ...content);
   sheet.setAttribute('aria-labelledby', 'sheet-title');
-  sheet.addEventListener('close', () => sheet.remove());
-  // El fondo oscuro pertenece al propio dialog: tocarlo cierra el panel.
-  sheet.addEventListener('click', (event) => {
-    const box = sheet.getBoundingClientRect();
-    if (event.target === sheet && event.clientY && (event.clientY < box.top || event.clientY > box.bottom || event.clientX < box.left || event.clientX > box.right)) sheet.close();
-  });
-  document.body.append(sheet);
-  sheet.showModal();
+  present(sheet, { drag: true });
   return sheet;
 }
 
@@ -2033,8 +2050,13 @@ function openCooking(recipe) {
 
   const progress = el('div', { className: 'progress' }, steps.map(() => el('i')));
   progress.setAttribute('aria-hidden', 'true');
-  const stage = el('div', { className: 'stage' });
+  const slides = steps.map((step, i) => el('section', { className: 'slide' },
+    el('span', { textContent: [partOf(i).name, `Paso ${i + 1} de ${steps.length}`].filter(Boolean).join(' · ') }),
+    el('p', { className: step.length > 220 ? 'long' : '', textContent: step })));
+  const track = el('div', { className: 'track' }, slides);
+  const stage = el('div', { className: 'stage' }, track);
   stage.setAttribute('aria-live', 'polite');
+  const showPage = pager(stage, track, steps.length, (index) => go(index));
   const prev = el('button', { className: 'back', textContent: 'Anterior', onclick: () => go(current - 1) });
   const next = el('button', { className: 'primary', onclick: () => (current === steps.length - 1 ? dialog.close() : go(current + 1)) });
   const sound = canSpeak && iconButton('sound', 'Leer en voz alta', () => {
@@ -2069,25 +2091,14 @@ function openCooking(recipe) {
     if (index < 0 || index >= steps.length) return;
     current = index;
     [...progress.children].forEach((bit, i) => bit.classList.toggle('done', i <= current));
-    stage.replaceChildren(
-      el('span', { textContent: [partOf(current).name, `Paso ${current + 1} de ${steps.length}`].filter(Boolean).join(' · ') }),
-      el('p', { className: steps[current].length > 220 ? 'long' : '', textContent: steps[current] }),
-    );
-    stage.scrollTop = 0;
+    slides.forEach((slide, i) => { slide.inert = i !== current; });
+    slides[current].scrollTop = 0;
+    showPage(current);
     prev.disabled = current === 0;
     next.textContent = current === steps.length - 1 ? 'Terminar' : 'Siguiente';
     speak();
   }
 
-  // Deslizar a los lados también cambia de paso.
-  let from = null;
-  stage.addEventListener('touchstart', (e) => { from = e.touches.length === 1 ? e.touches[0] : null; }, { passive: true });
-  stage.addEventListener('touchend', (e) => {
-    if (!from) return;
-    const dx = e.changedTouches[0].clientX - from.clientX;
-    const dy = e.changedTouches[0].clientY - from.clientY;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) go(current + (dx < 0 ? 1 : -1));
-  });
   dialog.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowRight') go(current + 1);
     if (e.key === 'ArrowLeft') go(current - 1);
@@ -2109,17 +2120,17 @@ function openCooking(recipe) {
     document.removeEventListener('visibilitychange', keepAwake);
     if (canSpeak) speechSynthesis.cancel();
     wakeLock?.release();
-    dialog.remove();
   });
 
-  document.body.append(dialog);
-  dialog.showModal();
+  present(dialog);
   next.focus();
   go(0);
   keepAwake();
 }
 
 // ---------- Arranque ----------
+
+feelPresses();
 
 const closeDialogs = () => document.querySelectorAll('dialog[open]').forEach((d) => d.close());
 
@@ -2145,6 +2156,12 @@ function showBar(page) {
   );
   bar.hidden = page === 'receta' || page === 'compartida';
 }
+
+// Las pantallas a las que se llega desde la barra o las pestañas; en las demás se entra y se vuelve.
+const isRoot = (page, id, sub) => !['receta', 'compartida', 'nueva', 'recetario'].includes(page) && !(['descubrir', 'todas', 'utensilios'].includes(page) && id) && !sub;
+let shown = { hash: '', at: 0, root: true };
+const scrolls = new Map(); // Por dónde se iba en cada pantalla del historial.
+history.scrollRestoration = 'manual';
 
 let turn = 0;
 async function render() {
@@ -2200,18 +2217,20 @@ async function render() {
   }
   // Si mientras tanto se ha ido a otra pantalla, esta ya no interesa.
   if (mine !== turn) return false;
-  const update = () => {
+  const root = isRoot(page, id, sub);
+  const same = shown.hash === (location.hash || '#/') && shown.at === position;
+  const direction = same || !shown.hash ? null : root && shown.root ? 0 : position < shown.at ? -1 : 1;
+  // Al volver, o al repintar la misma pantalla, se sigue por donde se iba.
+  scrolls.set(shown.at, scrollY);
+  const top = same || direction === -1 || (direction === 0 && position < shown.at) ? scrolls.get(position) ?? 0 : 0;
+  shown = { hash: location.hash || '#/', at: position, root };
+  changeScreen(view, () => {
     view.replaceChildren(...nodes.filter(Boolean));
     if (me) showBar(['todas', 'descubrir'].includes(page) && id ? 'receta' : page);
     else bar.hidden = true;
-    scrollTo(0, 0);
-  };
-  if (document.startViewTransition && !calm.matches) {
-    const transition = document.startViewTransition(update);
-    transition.ready.catch(() => {}); // El navegador puede saltarse la animación; el contenido se cambia igual.
-    transition.finished.catch(() => {});
-    await transition.updateCallbackDone;
-  } else update();
+    scrollTo(0, top);
+    slideTabs(view);
+  }, direction);
   return true;
 }
 

@@ -1,6 +1,6 @@
-const SHELL = 'app-v32';
+const SHELL = 'app-v33';
 const SHARED = 'compartido';
-const FILES = ['/', '/app.js', '/style.css', '/manifest.webmanifest', '/icon-192.png', '/bricolage.woff2'];
+const FILES = ['/', '/app.js', '/motion.js', '/style.css', '/manifest.webmanifest', '/icon-192.png', '/inter.woff2'];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
