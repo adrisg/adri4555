@@ -25,10 +25,11 @@ export function createQueue({ db, importer }) {
           }
         }
       } else {
-        // Lo que falla o se descarta no cuenta para el límite.
+        // Lo que falla, se descarta o ya había leído otra persona mientras esperaba no cuenta para el límite.
+        const alreadyRead = job.link && db.original(job.link);
         const recipe = await importer.importRecipe(job.payload, target, progress, isWanted);
         if (recipe) {
-          db.countRead(job.userId);
+          if (!alreadyRead) db.countRead(job.userId);
           if (job.payload.publish) db.publish(recipe);
         }
       }

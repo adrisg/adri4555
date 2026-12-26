@@ -249,8 +249,7 @@ function openAdd() {
   const text = el('textarea', { rows: 4, placeholder: 'Pega un enlace o el texto de la receta' });
   text.setAttribute('aria-label', 'Enlace o texto de la receta');
   const target = el('select', {}, cookbooks.map((b) => el('option', { value: b.id, textContent: b.name, selected: b.id === currentBook })));
-  const problem = el('p', { className: 'error', hidden: true });
-  problem.setAttribute('role', 'alert');
+  const problem = problemLine();
   const photo = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
   const read = el('button', { className: 'primary', textContent: 'Leer receta' });
   const pick = el('button', { type: 'button', className: 'quiet', onclick: () => photo.click() }, icon('camera'), 'Usar fotos');
@@ -264,8 +263,7 @@ function openAdd() {
       sheet.close();
     } catch (err) {
       if (err.status === 401) return showLogin();
-      problem.textContent = err.message;
-      problem.hidden = false;
+      problem.show(err.message);
     } finally {
       read.disabled = pick.disabled = false;
       photo.value = '';
@@ -347,10 +345,20 @@ function showLogin(creating = Boolean(invitationCode())) {
   username.input.focus();
 }
 
+// Hueco para un error dentro de un panel, que tapa los avisos de abajo.
+function problemLine() {
+  const line = el('p', { className: 'error', hidden: true });
+  line.setAttribute('role', 'alert');
+  line.show = (text) => {
+    line.textContent = text;
+    line.hidden = false;
+  };
+  return line;
+}
+
 // Panel con un formulario: si algo falla, el error se ve dentro y no se pierde lo escrito.
 function openForm(title, detail, fields, action, submit) {
-  const problem = el('p', { className: 'error', hidden: true });
-  problem.setAttribute('role', 'alert');
+  const problem = problemLine();
   const button = el('button', { textContent: action });
   const sheet = openSheet(title,
     detail && el('p', { className: 'muted', textContent: detail }),
@@ -363,8 +371,7 @@ function openForm(title, detail, fields, action, submit) {
           sheet.close();
         } catch (err) {
           if (err.status === 401) return showLogin();
-          problem.textContent = err.message;
-          problem.hidden = false;
+          problem.show(err.message);
         } finally {
           button.disabled = false;
         }
@@ -487,8 +494,7 @@ function openUser(user, defaultLimit) {
 
 // Botones de enviar y copiar un enlace, con el aviso si no se puede copiar.
 function linkButtons(url, text) {
-  const problem = el('p', { className: 'error', hidden: true });
-  problem.setAttribute('role', 'alert');
+  const problem = problemLine();
   const copyButton = (label, value, className) => {
     const button = el('button', { className, textContent: label });
     button.addEventListener('click', async () => {
@@ -499,8 +505,7 @@ function linkButtons(url, text) {
         setTimeout(() => { button.textContent = label; }, 2000);
         button.focus();
       } catch {
-        problem.textContent = `No se ha podido copiar. Cópialo a mano: ${value}`;
-        problem.hidden = false;
+        problem.show(`No se ha podido copiar. Cópialo a mano: ${value}`);
       }
     });
     return button;
@@ -596,30 +601,21 @@ function updateSection(first) {
   return box;
 }
 
-// Los administradores tienen tres pestañas: lo suyo, los usuarios y la app.
+// Los administradores tienen pestañas: lo suyo, los usuarios, todas las recetas y la app.
 function accountTabs(page) {
   if (!me.user.isAdmin) return null;
-  const tab = (label, target) => {
-    const link = el('a', { className: 'button', href: `#/${target}`, textContent: label });
+  // news dice qué hay pendiente en la pestaña, que lleva entonces un punto.
+  const tab = (label, target, news) => {
+    const link = el('a', { className: `button${news ? ' news-dot' : ''}`, href: `#/${target}`, textContent: label });
+    if (news) link.setAttribute('aria-label', `${label}, ${news}`);
     if (target === page) link.setAttribute('aria-current', 'page');
     return link;
   };
-  const users = tab('Usuarios', 'usuarios');
-  if (me.requests) {
-    users.classList.add('news-dot');
-    users.setAttribute('aria-label', 'Usuarios, hay peticiones');
-  }
-  const recipes = tab('Recetas', 'todas');
-  if (me.pendingTranslations) {
-    recipes.classList.add('news-dot');
-    recipes.setAttribute('aria-label', 'Recetas, hay algunas sin traducir');
-  }
-  const app = tab('App', 'app');
-  if (me.updateAvailable) {
-    app.classList.add('news-dot');
-    app.setAttribute('aria-label', 'App, hay una versión nueva');
-  }
-  const tabs = el('nav', { className: 'views account-tabs' }, tab('Mi cuenta', 'cuenta'), users, recipes, app);
+  const tabs = el('nav', { className: 'views account-tabs' },
+    tab('Mi cuenta', 'cuenta'),
+    tab('Usuarios', 'usuarios', me.requests && 'hay peticiones'),
+    tab('Recetas', 'todas', me.pendingTranslations && 'hay algunas sin traducir'),
+    tab('App', 'app', me.updateAvailable && 'hay una versión nueva'));
   tabs.setAttribute('aria-label', 'Cuenta');
   return tabs;
 }
@@ -640,7 +636,6 @@ async function everyScreen() {
     await render();
     say('Se queda en su idioma. Quien quiera podrá traducirla desde la receta.');
   });
-  const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const list = el('ul', { className: 'grid' });
   const none = el('p', { className: 'muted' });
   const about = el('p', { className: 'muted' });
@@ -872,23 +867,10 @@ function cookbooksScreen() {
 
 function openNewCookbook() {
   const name = field('Nombre', { maxLength: 60, placeholder: 'Por ejemplo, Familia' });
-  const problem = el('p', { className: 'error', hidden: true });
-  const sheet = openSheet('Nuevo recetario',
-    el('p', { className: 'muted', textContent: 'Todas las personas que añadas verán sus recetas y podrán añadir más.' }),
-    el('form', {
-      onsubmit: async (event) => {
-        event.preventDefault();
-        try {
-          const book = await send('POST', '/cookbooks', { name: name.input.value });
-          sheet.close();
-          location.hash = `#/recetario/${book.id}/personas`;
-        } catch (err) {
-          problem.textContent = err.message;
-          problem.hidden = false;
-        }
-      },
-    }, name.row, problem, el('button', { textContent: 'Crear recetario' })),
-  );
+  openForm('Nuevo recetario', 'Todas las personas que añadas verán sus recetas y podrán añadir más.', [name], 'Crear recetario', async () => {
+    const { id } = await send('POST', '/cookbooks', { name: name.input.value });
+    go(`#/recetario/${id}/personas`);
+  });
 }
 
 // Gente de un recetario o de un calendario. kind es su nombre con artículo: «el recetario».
@@ -960,7 +942,7 @@ const recipeCard = (r) => el('li', {},
   el('a', { className: 'card', href: `#/receta/${r.id}` },
     cover(r.title, r.image),
     el('strong', { textContent: r.title }),
-    el('span', { className: 'muted', textContent: minutes(r.totalMinutes) ?? plural(r.ingredients.length, 'ingrediente', 'ingredientes') }),
+    el('span', { className: 'muted', textContent: minutes(r.totalMinutes) ?? plural(r.ingredients, 'ingrediente', 'ingredientes') }),
   ),
 );
 
@@ -1001,12 +983,13 @@ function poll(work, delay = 2500) {
   }, delay);
 }
 
+// Para buscar sin distinguir tildes ni mayúsculas.
+const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
 // Una receta copiada en varios recetarios sale una sola vez.
 function withoutCopies(recipes) {
   const seen = new Set();
-  return recipes.filter((r) => {
-    return !seen.has(r.same) && seen.add(r.same);
-  });
+  return recipes.filter((r) => !seen.has(r.same) && seen.add(r.same));
 }
 
 async function utensilsScreen(selected) {
@@ -1225,7 +1208,7 @@ async function cookbookScreen(id) {
 function openCopy(recipe, path = `/recipes/${recipe.id}`) {
   const others = me.cookbooks.filter((b) => b.id !== recipe.cookbookId);
   if (!others.length) return openNewCookbook();
-  const problem = el('p', { className: 'error', hidden: true });
+  const problem = problemLine();
   const sheet = openSheet('Copiar a…', problem,
     el('div', { className: 'actions' },
       others.map((b) => el('button', {
@@ -1237,8 +1220,7 @@ function openCopy(recipe, path = `/recipes/${recipe.id}`) {
             sheet.close();
             say(`Copiada en «${b.name}».`);
           } catch (err) {
-            problem.textContent = err.message;
-            problem.hidden = false;
+            problem.show(err.message);
           }
         },
       })),
@@ -1923,12 +1905,10 @@ function openNewCalendar() {
 // Un solo campo: busca entre las recetas o, si no es ninguna, se añade lo escrito.
 async function openPlan(calendar, day, meal, done) {
   const recipes = withoutCopies(await api('/recipes'));
-  const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const input = el('input', { type: 'search', maxLength: 200, placeholder: 'Busca una receta o escribe otra cosa' });
   input.setAttribute('aria-label', 'Receta o texto');
   const list = el('ul', { className: 'pick' });
-  const problem = el('p', { className: 'error', hidden: true });
-  problem.setAttribute('role', 'alert');
+  const problem = problemLine();
   const add = (what) => async () => {
     try {
       await send('POST', `/calendars/${calendar.id}/entries`, { day, mealId: meal.id, ...what });
@@ -1936,8 +1916,7 @@ async function openPlan(calendar, day, meal, done) {
       await done();
     } catch (err) {
       if (err.status === 401) return showLogin();
-      problem.textContent = err.message;
-      problem.hidden = false;
+      problem.show(err.message);
     }
   };
   function fill() {

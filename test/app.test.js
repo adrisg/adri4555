@@ -9,7 +9,7 @@ import { createAi } from '../src/ai.js';
 import { openDb } from '../src/db.js';
 import { UserError } from '../src/errors.js';
 import { assertAllowedUrl, fetchPage, isPublicAddress } from '../src/fetch-page.js';
-import { createImporter, findUrl } from '../src/import.js';
+import { aroundRecipe, createImporter, findUrl } from '../src/import.js';
 import { createUpdates } from '../src/updates.js';
 import { detectUtensils } from '../src/utensils.js';
 import { parseDuration, parsePage } from '../src/parse-page.js';
@@ -107,7 +107,7 @@ test('importación: web, IA, duplicados y alternativas', async () => {
   const extract = async (input) => { calls.push(input); return { ...AI_RECIPE }; };
   const fetchPage = async (url) => {
     if (url.includes('bloqueada')) throw new UserError(422, 'no');
-    return { url, html: url.includes('ld') ? ld(TORTILLA) : '<body>Texto de receta</body>' };
+    return url.includes('ld') ? ld(TORTILLA) : '<body>Texto de receta</body>';
   };
   const video = { title: 'Gazpacho fácil', description: '1 kg de tomates', comments: ['Olvidé decir: sin pan'], subtitles: '', transcript: 'le pongo comino', audio: 'ok', frames: [{ mediaType: 'image/jpeg', data: 'AAAA' }], image: null };
   const readVideo = async (url) => (url.includes('privado') ? null : video);
@@ -159,6 +159,33 @@ test('importación: web, IA, duplicados y alternativas', async () => {
   assert.equal(db.recipes(cookbookId, '%').length, 0);
 });
 
+test('de una web con la receta solo se manda lo que la rodea', () => {
+  const recipe = { ingredients: ['500 g de harina', '200 g de tomate triturado'], steps: ['Amasa la harina con el agua durante diez minutos.'] };
+  const far = (what) => Array.from({ length: 600 }, (_, i) => `${what} número ${i}, que habla de otra cosa`);
+  const page = [...far('Relleno'), 'Consejo: usa harina de fuerza', 'Para la masa', '500 g de harina', 'Para la salsa', '200 g de tomate  triturado',
+    'Amasa la harina con el agua durante diez minutos.', 'Truco: congela la masa que sobre', ...far('Comentario')].join('\n');
+  const near = aroundRecipe(page, recipe);
+  for (const text of ['Consejo: usa', 'Para la salsa', 'Amasa la harina', 'Truco: congela', 'Relleno número 599,', 'Comentario número 0,']) assert.ok(near.includes(text), text);
+  assert.ok(!near.includes('Relleno número 0,') && !near.includes('Comentario número 599,'));
+  assert.ok(near.length < 14_000 && page.length > 40_000);
+  assert.equal(aroundRecipe('Nada que ver\ncon la receta', recipe), 'Nada que ver\ncon la receta', 'si no se encuentra, va entera');
+});
+
+test('un enlace que otra persona ya ha leído mientras esperaba no se vuelve a leer', async () => {
+  const own = openDb(':memory:');
+  const target = (name) => { const userId = own.createUser(name, 'x'); return { userId, cookbookId: own.personalCookbook(userId).id }; };
+  const [ana, luis] = [target('ana'), target('luis')];
+  let calls = 0;
+  const importer = createImporter({ db: own, extract: async () => { calls++; return { ...AI_RECIPE }; }, fetchPage: async () => '<p>Receta</p>' });
+  const both = createQueue({ db: own, importer });
+  const url = 'https://blog.example/misma';
+  for (const who of [ana, luis]) both.add({ ...who, link: url, payload: { url }, title: 'x' });
+  await both.idle();
+  assert.equal(calls, 1);
+  assert.deepEqual([ana, luis].map((w) => [own.recipes(w.cookbookId).length, own.reads(w.userId).used]), [[1, 1], [1, 0]]);
+  own.close();
+});
+
 test('petición a Claude: formato, resultado y errores', async () => {
   let sent;
   let reply;
@@ -186,6 +213,13 @@ test('petición a Claude: formato, resultado y errores', async () => {
     assert.equal(sent.model, 'claude-haiku-5-5');
     assert.equal(sent.output_config.format.type, 'json_schema');
     assert.deepEqual(sent.messages[0].content.map((c) => c.type), ['text', 'image', 'text']);
+    // Cada lectura lleva solo las reglas que le sirven.
+    const rules = () => ({ foto: /# Foto/.test(sent.system) && 'photo' in sent.output_config.format.schema.properties, video: /- subtitulos/.test(sent.system), web: /- pagina/.test(sent.system) });
+    assert.deepEqual(rules(), { foto: true, video: false, web: true });
+    await extract({ text: 'hola', video: true });
+    assert.deepEqual(rules(), { foto: false, video: true, web: false });
+    assert.equal(sent.output_config.format.schema.properties.photo, undefined);
+    assert.doesNotMatch(sent.system, /undefined|\$\{/);
     reply = message({
       found: true, ...answer,
       ingredients: [{ text: '500 g de pollo', use: 'el pollo' }, { text: '1 yogur', use: 'la salsa' }, { text: 'Perejil', use: 'Para servir' }],
@@ -230,7 +264,7 @@ let gate = Promise.resolve();
 const translations = [];
 before(() => {
   db = openDb(':memory:');
-  const page = async (url) => ({ url, html: '<p>Receta</p>' });
+  const page = async () => '<p>Receta</p>';
   const importer = createImporter({ db, extract: async ({ text }) => {
       await gate;
       if (text?.includes('mala')) throw new UserError(422, 'No encuentro ninguna receta.');
@@ -301,7 +335,8 @@ async function add(user, payload) {
   const { status, body: { job } } = await user('POST', '/import', payload);
   assert.equal(status, 200);
   await queue.idle();
-  return (await user('GET', `/cookbooks/${job.cookbookId}/recipes`)).body[0];
+  const [{ id }] = (await user('GET', `/cookbooks/${job.cookbookId}/recipes`)).body;
+  return (await user('GET', `/recipes/${id}`)).body;
 }
 
 test('administradores y contraseñas', async () => {
@@ -408,7 +443,9 @@ test('recetarios compartidos y permisos', async () => {
   assert.equal((await ana('PUT', `/recipes/${copy.id}`, { ...edit, title: ' ' })).status, 400);
   assert.equal((await ana('PUT', `/recipes/${copy.id}`, { ...edit, utensils: ['Cohete'] })).status, 400);
   assert.equal((await ana('PUT', `/recipes/${copy.id}`, edit)).status, 200);
-  const edited = (await luis('GET', `/cookbooks/${family}/recipes?q=comino`)).body[0];
+  const listed = (await luis('GET', `/cookbooks/${family}/recipes?q=comino`)).body;
+  assert.deepEqual([listed.length, listed[0].ingredients, listed[0].steps], [1, 1, undefined], 'las listas no llevan la receta entera');
+  const edited = (await luis('GET', `/recipes/${copy.id}`)).body;
   assert.deepEqual([edited.title, edited.ingredients, edited.summary, edited.language], ['Gazpacho', ['comino'], null, 'es']);
   const linked = await add(ana, { url: 'https://blog.example/x', cookbookId: family });
   assert.equal((await luis('POST', `/recipes/${linked.id}/reread`)).status, 403);
