@@ -160,7 +160,9 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     return recipe;
   }
   // Cada uno publica lo suyo. Lo leído de un enlace, si no se ha modificado, ya sale por el enlace.
-  const canPublish = (recipe, user) => recipe.addedById === user.id && canEdit(recipe, user) && (!recipe.sourceUrl || Boolean(recipe.edited));
+  // La copia de una receta de otra persona, tampoco hasta que se modifica. Lo ya publicado se puede quitar siempre.
+  const canPublish = (recipe, user) => recipe.addedById === user.id && canEdit(recipe, user)
+    && (Boolean(recipe.edited) || (!recipe.sourceUrl && (recipe.createdBy ?? user.id) === user.id) || Boolean(db.publication(recipe.id)));
   function requirePublishable(id, user) {
     const recipe = requireRecipe(id, user);
     if (!canPublish(recipe, user)) throw new UserError(403, 'Solo puedes publicar las recetas que has añadido tú.');
@@ -371,7 +373,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     ['POST', '/cookbooks/:id/recipes', async ({ req, user, ids: [id] }) => {
       const { photo, ...recipe } = await readBody(req, EditedRecipe, BAD_RECIPE);
       const cookbook = requireCookbook(id, user);
-      return db.addRecipe({ ...recipe, nutrition: editNutrition(recipe.nutrition), language: recipe.language ?? user.language, image: savePhoto(photo) }, { cookbookId: cookbook.id, userId: user.id });
+      return db.addRecipe({ ...recipe, nutrition: editNutrition(recipe.nutrition), language: recipe.language ?? user.language, image: savePhoto(photo), createdBy: user.id }, { cookbookId: cookbook.id, userId: user.id });
     }],
     // El id es el hash de la foto: solo lo conoce quien ha visto una receta que la lleva.
     ['GET', '/photos/:hash', ({ res, ids: [id] }) => {
@@ -527,7 +529,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     }],
     ['PUT', '/recipes/:id', async ({ req, user, ids: [id] }) => {
       const { photo, ...edited } = await readBody(req, EditedRecipe, BAD_RECIPE);
-      const { language, image = null, sources, audio, nutrition = null } = requireEditable(id, user);
+      const { language, image = null, sources, audio, origin, createdBy, nutrition = null } = requireEditable(id, user);
       db.updateRecipe(Number(id), {
         ...edited,
         nutrition: edited.nutrition === undefined ? nutrition : editNutrition(edited.nutrition, nutrition),
@@ -535,6 +537,8 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
         image: photo === undefined ? image : savePhoto(photo),
         sources,
         audio,
+        origin,
+        createdBy,
         edited: true,
       });
     }],
@@ -583,7 +587,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     ['GET', '/discover', ({ user, query }) => {
       const found = db.discover({ query: query.get('q') ?? '', before: Number(query.get('before')) || null, hidden: user.isAdmin, limit: DISCOVER_PAGE + 1 });
       return {
-        recipes: found.slice(0, DISCOVER_PAGE).map((recipe) => ({ ...brief(user)(recipe), author: recipe.author, hidden: recipe.hidden })),
+        recipes: found.slice(0, DISCOVER_PAGE).map((recipe) => ({ ...brief(user)(recipe), sourceUrl: recipe.sourceUrl, origin: recipe.origin, author: recipe.author, modified: recipe.modified, hidden: recipe.hidden })),
         more: found.length > DISCOVER_PAGE,
         waiting: user.isAdmin ? db.unpublishedOriginals() : 0,
       };

@@ -210,12 +210,23 @@ export function openDb(path) {
   const toCookbook = (row) => row && { ...row, personal: Boolean(row.personal) };
 
   // Una receta modificada que ha vuelto a su original no sale aparte: ya está la del enlace.
-  const DISCOVER = `SELECT d.id, d.url, d.hidden, d.recipe_id, coalesce(r.data, o.data) AS data, coalesce(d.url, r.source_url) AS source_url, r.same, u.username AS author
-    FROM discover d LEFT JOIN recipes r ON r.id = d.recipe_id LEFT JOIN users u ON u.id = r.added_by LEFT JOIN originals o ON o.url = d.url
+  const DISCOVER = `SELECT d.id, d.url, d.hidden, d.recipe_id, coalesce(r.data, o.data) AS data, coalesce(d.url, r.source_url) AS source_url, r.same, r.added_by, u.username AS added_by_name, w.username AS creator
+    FROM discover d LEFT JOIN recipes r ON r.id = d.recipe_id LEFT JOIN users u ON u.id = r.added_by
+      LEFT JOIN users w ON w.id = json_extract(r.data, '$.createdBy') LEFT JOIN originals o ON o.url = d.url
     WHERE coalesce(r.data, o.data) IS NOT NULL
       AND NOT (r.id IS NOT NULL AND json_extract(r.data, '$.edited') IS NULL AND EXISTS (SELECT 1 FROM originals WHERE url = r.source_url))`;
-  const toDiscover = (row) =>
-    row && { ...JSON.parse(row.data), id: row.id, recipeId: row.recipe_id, sourceUrl: row.source_url, same: row.same, author: row.author, hidden: Boolean(row.hidden) };
+  // Lo que ha leído la IA no es de nadie: no lleva autor. Lo escrito a mano es de quien lo creó, aunque lo publique otro.
+  // Si alguien cambia lo leído, o lo de otra persona, consta como modificado por él.
+  function credit(row, { edited, origin, createdBy = row.added_by }) {
+    const isRead = Boolean(row.source_url || origin);
+    if (edited && (isRead || createdBy !== row.added_by)) return { author: row.added_by_name, modified: true };
+    return { author: isRead ? null : row.creator ?? row.added_by_name, modified: false };
+  }
+  function toDiscover(row) {
+    if (!row) return row;
+    const { createdBy, ...recipe } = JSON.parse(row.data);
+    return { ...recipe, id: row.id, recipeId: row.recipe_id, sourceUrl: row.source_url, same: row.same, ...credit(row, { createdBy, ...recipe }), hidden: Boolean(row.hidden) };
+  }
 
   function createCookbook(name, ownerId, personal = 0) {
     const id = run('INSERT INTO cookbooks (name, owner_id, personal) VALUES (?, ?, ?)', name, ownerId, personal).lastInsertRowid;

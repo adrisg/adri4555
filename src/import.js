@@ -109,13 +109,14 @@ export function createImporter({ db, extract, fetchPage, readVideo = async () =>
   async function importRecipe({ title = '', text = '', url = '', images = [] }, target, progress, isWanted = () => true) {
     // Si se descarta mientras se lee, el resultado ya no se guarda.
     const save = (recipe, sourceUrl) => (isWanted() ? db.addRecipe(recipe, { ...target, sourceUrl }) : null);
-    if (images.length) return save(await extractWithPhoto(join(title, text), images));
+    // Sin enlace, se anota de dónde salió: es lo que la distingue de una escrita a mano.
+    if (images.length) return save({ ...(await extractWithPhoto(join(title, text), images)), origin: 'foto' });
 
     const link = sharedLink({ text, url });
     const sharedText = join(title, text.replace(/https?:\/\/\S+/gi, ''));
     if (!link) {
       if (!sharedText) throw new UserError(400, 'No ha llegado nada que leer.');
-      return save(await extractWithPhoto(limit(sharedText), []));
+      return save({ ...(await extractWithPhoto(limit(sharedText), [])), origin: 'texto' });
     }
     const known = () => db.findByUrl(target.cookbookId, link);
     if (known()) return known();
