@@ -229,12 +229,11 @@ async function processShared() {
 
 let draftTitle = ''; // El nombre escrito en el panel, para el formulario de la receta nueva.
 
-// Dos pestañas: leer lo que ya existe, o crear una receta propia.
+// Dos pestañas: crear una receta propia, o leer una que ya existe.
 function openAdd() {
   const { cookbooks } = me;
   const text = el('textarea', { rows: 4, placeholder: 'Pega un enlace o el texto de la receta' });
   text.setAttribute('aria-label', 'Enlace o texto de la receta');
-  text.autofocus = true;
   let target = currentBook ?? cookbooks[0].id;
   // Cada pestaña tiene su selector, y los dos marcan siempre el mismo recetario.
   const targets = [1, 2].map(() => {
@@ -276,7 +275,7 @@ function openAdd() {
     },
   }, text, targets[0].row, !me.reads.unlimited && el('p', { className: 'muted', textContent: readsLeft() }), el('p', { className: 'muted', textContent: 'Lo que lea la app se publicará en Descubrir.' }), problem, read, pick, photo);
 
-  const title = field('Nombre de la receta', { required: false, maxLength: 200, placeholder: 'Por ejemplo, Tortilla de patatas' });
+  const title = field('Nombre de la receta', { required: false, maxLength: 200, placeholder: 'Por ejemplo, Tortilla de patatas', autofocus: true });
   const creating = el('form', {
     onsubmit: (event) => {
       event.preventDefault();
@@ -286,7 +285,7 @@ function openAdd() {
     },
   }, title.row, targets[1].row, el('p', { className: 'muted', textContent: 'La escribes tú, con sus ingredientes y sus pasos. Solo se publicará en Descubrir si quieres.' }), el('button', { className: 'primary', textContent: 'Continuar' }));
 
-  const tabs = [['Leer de…', reading], ['Crear receta', creating]].map(([label, pane]) => ({
+  const tabs = [['Crear receta', creating], ['Leer de…', reading]].map(([label, pane]) => ({
     pane,
     button: el('button', { type: 'button', textContent: label, onclick: () => show(pane) }),
   }));
@@ -296,10 +295,10 @@ function openAdd() {
       pane.classList.toggle('away', pane !== chosen);
     }
   }
-  show(reading);
+  show(creating);
   const sheet = openSheet('Añadir receta',
     el('div', { className: 'views two add-tabs' }, tabs.map(({ button }) => button)),
-    el('div', { className: 'panes' }, reading, creating));
+    el('div', { className: 'panes' }, creating, reading));
 }
 
 // ---------- Pantallas ----------
