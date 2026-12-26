@@ -31,7 +31,7 @@ const Credentials = z.object({ username: z.string().max(100), password: z.string
 const Signup = Credentials.extend({ code: z.string().max(200) });
 const NewUsername = z.object({ username: z.string().max(100) });
 const NewPassword = z.object({ current: z.string().max(200), next: z.string().max(200) });
-const UpdateAction = z.object({ action: z.enum(['check', 'install']) });
+const UpdateAction = z.object({ action: z.enum(['check', 'install']), branch: z.string().max(200).optional() });
 const NewCookbook = z.object({ name: z.string().trim().min(1).max(60) });
 const NewMember = z.object({ username: z.string().max(100) });
 const Minutes = z.number().int().min(1).max(100_000).nullable();
@@ -315,7 +315,8 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     }],
     ['POST', '/update', async ({ req, user }) => {
       requireAdmin(user);
-      updates.request((await readBody(req, UpdateAction)).action);
+      const { action, branch } = await readBody(req, UpdateAction);
+      updates.request(action, branch);
     }],
     ['GET', '/users', ({ user }) => {
       requireAdmin(user);

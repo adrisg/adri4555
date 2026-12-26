@@ -557,9 +557,9 @@ function updateSection(first) {
   let update = first;
   let wanted = null; // Versión que había al pulsar «Actualizar».
   const day = (ms) => new Date(ms).toLocaleString('es', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-  const request = (action) => attempt(async () => {
+  const request = (action, branch) => attempt(async () => {
     if (action === 'install') wanted = update.version;
-    await send('POST', '/update', { action });
+    await send('POST', '/update', { action, branch });
     await refresh();
   });
   async function refresh() {
@@ -578,15 +578,30 @@ function updateSection(first) {
     }
     fill();
   }
+  function branchPicker(branches) {
+    const { input, row } = select('Instalar otra rama', branches.map(({ name, date }) => ({ id: name, name: `${name} (${day(date)})` })));
+    return el('div', { className: 'branches' }, row,
+      el('button', {
+        className: 'quiet',
+        textContent: 'Instalar esta rama',
+        onclick: attempt(async () => {
+          const name = input.value;
+          if (!(await ask(`¿Instalar la rama «${name}»?`, 'La app se reiniciará con esa versión para todas las cuentas y con las mismas recetas. Podrás volver a la de ahora desde aquí.', 'Instalar'))) return;
+          await request('install', name)();
+        }),
+      }));
+  }
   function fill() {
-    const { news, busy, installing, stuck, error } = update;
+    const { news, busy, installing, stuck, error, branch, branches } = update;
+    const trying = branch && branch !== 'main';
     box.replaceChildren(...[
       el('h2', { textContent: 'Versión de la app' }),
+      trying && el('p', { className: 'notice', textContent: `Estás probando la rama «${branch}».` }),
       stuck
         ? el('p', { className: 'error', textContent: 'El servidor no atiende la petición. Puede que el actualizador esté parado.' })
         : busy
           ? el('p', { className: 'busy' }, el('span', { className: 'spinner' }), installing ? 'Actualizando. Tarda unos minutos y la app se reiniciará.' : 'Buscando…')
-          : el('p', { textContent: news.length ? 'Hay una versión nueva:' : 'Tienes la última versión.' }),
+          : el('p', { textContent: news.length ? 'Hay una versión nueva:' : `Tienes la última versión${trying ? ' de esta rama' : ''}.` }),
       !busy && news.length > 0 && el('ul', { className: 'news' }, news.map((n) => el('li', { textContent: n }))),
       !busy && error && el('p', { className: 'error', textContent: error }),
       el('p', { className: 'muted', textContent: `Instalada: ${update.version}, del ${day(update.date)}. Última comprobación: ${day(update.checkedAt)}.` }),
@@ -594,6 +609,7 @@ function updateSection(first) {
         news.length > 0 && el('button', { className: 'primary', textContent: 'Actualizar', onclick: request('install') }),
         el('button', { className: 'quiet', textContent: 'Buscar actualizaciones', onclick: request('check') }),
       ),
+      !busy && branches.length > 0 && branchPicker(branches),
     ].filter(Boolean));
     if (busy) poll(refresh);
   }

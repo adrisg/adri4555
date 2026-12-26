@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -528,11 +528,17 @@ test('actualizar desde la app', async () => {
     const updates = createUpdates(dir);
     assert.equal(updates.status(), null, 'sin activar');
     assert.throws(() => updates.request('install'), { status: 404 });
-    const write = (fase) => writeFileSync(join(dir, 'estado', 'actual'), `fase=${fase}\nversion=abc\nfecha=1\ncomprobado=2\nerror=\nnovedad=Botón a=b\nnovedad=Otra\n`);
+    const write = (fase) => writeFileSync(join(dir, 'estado', 'actual'), `fase=${fase}\nversion=abc\nfecha=1\ncomprobado=2\nerror=\nrama=main\notra=claude/estilo 3\nnovedad=Botón a=b\nnovedad=Otra\n`);
     write('lista');
     const status = updates.status();
     assert.deepEqual([status.version, status.date, status.news, status.busy, status.error], ['abc', 1000, ['Botón a=b', 'Otra'], false, null]);
+    assert.deepEqual([status.branch, status.branches], ['main', [{ name: 'claude/estilo', date: 3000 }]]);
+    assert.throws(() => updates.request('install', 'otra'), { status: 400 });
+    updates.request('install', 'claude/estilo');
+    assert.equal(readFileSync(join(dir, 'pedido', 'instalar'), 'utf8'), 'claude/estilo');
+    rmSync(join(dir, 'pedido', 'instalar'));
     updates.request('install');
+    assert.equal(readFileSync(join(dir, 'pedido', 'instalar'), 'utf8'), '');
     assert.ok(existsSync(join(dir, 'pedido', 'instalar')));
     assert.deepEqual([updates.status().busy, updates.status().stuck], [true, false]);
     utimesSync(join(dir, 'pedido', 'instalar'), 1, 1);

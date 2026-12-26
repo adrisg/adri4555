@@ -301,6 +301,7 @@ dialog::backdrop { background: rgb(0 0 0 / .4); opacity: var(--shade, 1); }
 .cook-bar { position: fixed; inset: auto 0 0; z-index: 2; padding: 1.5rem 1.25rem calc(1rem + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 35%); display: grid; justify-items: center; pointer-events: none; }
 .cook-bar button { width: 100%; max-width: 28rem; min-height: 3.75rem; font-size: 1.1rem; pointer-events: auto; box-shadow: var(--lift); }
 .manage { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 2.5rem; }
+.branches { display: grid; gap: .6rem; margin-top: 2rem; }
 
 .summary { max-width: 60ch; font-size: 1.15rem; text-wrap: pretty; }
 
