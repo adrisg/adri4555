@@ -7,7 +7,11 @@ import { READS_TABLES, createReads } from './reads.js';
 import { detectUtensils, fold } from './utensils.js';
 
 // Texto por el que se busca una receta.
-const searchText = (recipe) => fold([recipe.title, ...recipe.ingredients, ...(recipe.utensils ?? [])].join('\n'));
+const plainSearch = (recipe) => fold([recipe.title, ...recipe.ingredients, ...(recipe.utensils ?? [])].join('\n'));
+
+// Lo que se traduce. Si cambia algo de esto, la traducción deja de valer.
+const textHash = ({ title, summary, servings, ingredients, steps, notes }) =>
+  createHash('sha256').update(JSON.stringify([title, summary ?? null, servings ?? null, ingredients, steps, notes ?? null])).digest('hex');
 
 const PHOTO_PATH = '/api/photos/';
 
@@ -97,9 +101,15 @@ export function openDb(path) {
       ORDER BY id DESC`);
   }
 
+  // Cada texto se traduce una vez a cada idioma, y sirve para todos los recetarios que tengan esa misma receta.
+  db.exec('CREATE TABLE IF NOT EXISTS translations (hash TEXT NOT NULL, language TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (hash, language))');
+
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
+  // También se encuentra por el texto traducido.
+  const searchText = (recipe) =>
+    [plainSearch(recipe), ...all('SELECT data FROM translations WHERE hash = ?', textHash(recipe)).map((t) => plainSearch(JSON.parse(t.data)))].join('\n');
   // Las bases anteriores a los administradores no tienen esta columna.
   if (!all('PRAGMA table_info(users)').some((c) => c.name === 'is_admin')) {
     db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
@@ -119,6 +129,9 @@ export function openDb(path) {
   if (!all('PRAGMA table_info(users)').some((c) => c.name === 'read_limit')) {
     // Sin límite propio (null) se usa el que haya por defecto.
     db.exec('ALTER TABLE users ADD COLUMN read_limit INTEGER; ALTER TABLE users ADD COLUMN extra_reads INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!all('PRAGMA table_info(users)').some((c) => c.name === 'language')) {
+    db.exec("ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'es'");
   }
   if (!all('PRAGMA table_info(calendar_members)').some((c) => c.name === 'is_admin')) {
     db.exec('ALTER TABLE calendar_members ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
@@ -201,6 +214,7 @@ export function openDb(path) {
     makeAdmin: (id) => run('UPDATE users SET is_admin = 1 WHERE id = ?', id),
     users: () => all('SELECT id, username, is_admin AS isAdmin FROM users ORDER BY username').map((u) => ({ ...u, isAdmin: Boolean(u.isAdmin) })),
     setUsername: (id, username) => run('UPDATE users SET username = ? WHERE id = ?', username, id),
+    setLanguage: (id, language) => run('UPDATE users SET language = ? WHERE id = ?', language, id),
     addInvitation(codeHash, userId, expiresAt) {
       run('DELETE FROM invitations WHERE expires_at <= ?', Date.now());
       run('INSERT INTO invitations (code_hash, created_by, expires_at) VALUES (?, ?, ?)', codeHash, userId, expiresAt);
@@ -222,7 +236,7 @@ export function openDb(path) {
     },
     sessionUser(tokenHash) {
       const user = get(
-        'SELECT u.id, u.username, u.is_admin AS isAdmin FROM sessions s JOIN users u ON u.id = s.user_id WHERE token_hash = ? AND expires_at > ?',
+        'SELECT u.id, u.username, u.is_admin AS isAdmin, u.language FROM sessions s JOIN users u ON u.id = s.user_id WHERE token_hash = ? AND expires_at > ?',
         tokenHash, Date.now(),
       );
       return user && { ...user, isAdmin: Boolean(user.isAdmin) };
@@ -313,6 +327,14 @@ export function openDb(path) {
       const { recipe: { sourceUrl, ...recipe }, same } = original;
       run(`UPDATE recipes SET data = ?, search = ?, same = coalesce(?, ${NEW_SAME}), base = NULL, base_same = NULL WHERE id = ?`, JSON.stringify(recipe), searchText(recipe), same, id);
       return true;
+    },
+    translation(recipe, language) {
+      const row = get('SELECT data FROM translations WHERE hash = ? AND language = ?', textHash(recipe), language);
+      return row ? JSON.parse(row.data) : null;
+    },
+    saveTranslation(recipe, language, translated) {
+      run('INSERT OR REPLACE INTO translations VALUES (?, ?, ?)', textHash(recipe), language, JSON.stringify(translated));
+      run('UPDATE recipes SET search = ? WHERE same = ?', searchText(recipe), recipe.same);
     },
     // En qué otros recetarios suyos está la misma receta.
     alsoIn: (id, userId) =>

@@ -178,7 +178,7 @@ test('petición a Claude: formato, resultado y errores', async () => {
     },
   });
   try {
-    const { extract, estimateNutrition } = createAi({ apiKey: 'prueba' });
+    const { extract, estimateNutrition, translate } = createAi({ apiKey: 'prueba' });
     const { steps, ingredients, ...rest } = AI_RECIPE;
     const answer = { ...rest, photo: null, ingredients: ingredients.map((text) => ({ text, use: null })), parts: [{ name: 'Gazpacho', steps }] };
     reply = message({ found: true, ...answer });
@@ -199,6 +199,16 @@ test('petición a Claude: formato, resultado y errores', async () => {
     reply = message({ calories: 250.4, protein: 9.6, carbs: 30, fat: null, estimated: false });
     assert.deepEqual(await estimateNutrition(AI_RECIPE), { calories: 250, protein: 10, carbs: 30, fat: null, estimated: true });
     assert.match(sent.messages[0].content[0].text, /1 kg de tomates/);
+    const english = { title: 'Fried chicken', ingredients: ['1 lb chicken (para the chicken)', 'Salt'], steps: ['# Chicken', 'Fry it.'], notes: null };
+    const spanish = { title: 'Pollo frito', summary: null, servings: null, ingredients: [{ text: '450 g de pollo (1 libra)', use: 'el pollo' }, { text: 'Sal', use: null }], steps: ['# Pollo', 'Fríelo.'], notes: null };
+    reply = message(spanish);
+    assert.deepEqual(await translate(english, 'es'), { ...spanish, ingredients: ['450 g de pollo (1 libra) (para el pollo)', 'Sal'] });
+    assert.match(JSON.stringify(sent.system), /al español/);
+    assert.match(sent.messages[0].content[0].text, /"use":"the chicken"/);
+    for (const steps of [['Fríelo.'], ['Pollo', 'Fríelo.'], ['# Pollo', ' ']]) {
+      reply = message({ ...spanish, steps });
+      await assert.rejects(translate(english, 'es'), { status: 502 }, 'no se guarda una traducción a medias');
+    }
     reply = message({ found: false, ...answer });
     await assert.rejects(extract({ text: 'hola' }), { status: 422 });
     reply = message({ found: true, ...answer }, 'refusal');
@@ -217,6 +227,7 @@ let db;
 let base;
 let queue;
 let gate = Promise.resolve();
+const translations = [];
 before(() => {
   db = openDb(':memory:');
   const page = async (url) => ({ url, html: '<p>Receta</p>' });
@@ -228,7 +239,10 @@ before(() => {
     fetchPage: page,
   });
   queue = createQueue({ db, importer });
-  server = createApp({ db, queue, estimateNutrition: async () => ({ calories: 500, protein: 20, carbs: 50, fat: 25, estimated: true }) }).listen(0);
+  server = createApp({ db, queue, estimateNutrition: async () => ({ calories: 500, protein: 20, carbs: 50, fat: 25, estimated: true }), translate: async (r, language) => {
+    translations.push(language);
+    return { title: `${r.title} (${language})`, summary: null, servings: null, ingredients: ['tomate traducido'], steps: r.steps.map((s) => `${s} (${language})`), notes: null };
+  } }).listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
 });
 after(() => server.close());
@@ -979,4 +993,53 @@ test('las fotos elegidas no se borran al arrancar mientras se usen', async () =>
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('traducir una receta al idioma de cada usuario', async () => {
+  const [ana, luis] = await Promise.all(['idi-ana', 'idi-luis'].map(newAccount));
+  const me = async (user) => (await user('GET', '/me')).body;
+  const get = async (user, id) => (await user('GET', `/recipes/${id}`)).body;
+  assert.equal((await me(ana)).user.language, 'es');
+  const book = (await me(ana)).cookbooks[0].id;
+  const text = (title) => ({ title, summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: null, ingredients: ['Tomato'], steps: ['Blend.'], utensils: [], notes: '' });
+  const { id } = (await ana('POST', `/cookbooks/${book}/recipes`, { ...text('Soup'), language: 'en' })).body;
+  let mine = await get(ana, id);
+  assert.deepEqual([mine.language, mine.translation], ['en', null]);
+
+  const { left } = (await me(ana)).reads;
+  assert.equal((await luis('POST', `/recipes/${id}/translate`)).status, 404);
+  assert.equal((await ana('POST', `/recipes/${id}/translate`)).status, 200);
+  mine = await get(ana, id);
+  assert.deepEqual([mine.title, mine.translation.title, mine.translation.steps], ['Soup', 'Soup (es)', ['Blend. (es)']], 'la original no cambia');
+  assert.equal((await me(ana)).reads.left, left - 1);
+  const list = async (query) => (await ana('GET', `/cookbooks/${book}/recipes?q=${query}`)).body.map((r) => r.title);
+  assert.deepEqual([await list('tomato'), await list('traducido')], [['Soup (es)'], ['Soup (es)']], 'se encuentra en los dos idiomas');
+
+  // Quien tiene la misma receta aprovecha la traducción sin volver a hacerla.
+  const { token } = (await ana('POST', `/recipes/${id}/share`)).body;
+  const copy = (await luis('POST', `/shared/${token}/copy`, { cookbookId: (await me(luis)).cookbooks[0].id })).body;
+  assert.equal((await get(luis, copy.id)).translation.title, 'Soup (es)');
+  const done = translations.length;
+  await luis('POST', `/recipes/${copy.id}/translate`);
+  assert.equal(translations.length, done);
+
+  // Cada uno con su idioma.
+  assert.equal((await luis('POST', '/me/language', { language: 'klingon' })).status, 400);
+  await luis('POST', '/me/language', { language: 'en' });
+  assert.equal((await get(luis, copy.id)).translation, null);
+  assert.equal((await luis('POST', `/recipes/${copy.id}/translate`)).status, 400, 'ya está en inglés');
+  await luis('POST', '/me/language', { language: 'fr' });
+  await luis('POST', `/recipes/${copy.id}/translate`);
+  assert.equal((await get(luis, copy.id)).translation.title, 'Soup (fr)');
+  assert.equal((await get(ana, id)).translation.title, 'Soup (es)');
+
+  // Al cambiar la receta, la traducción vieja ya no vale; al editar la traducción, queda en ese idioma.
+  await ana('PUT', `/recipes/${id}`, text('Cold soup'));
+  mine = await get(ana, id);
+  assert.deepEqual([mine.language, mine.translation], ['en', null]);
+  await ana('PUT', `/recipes/${id}`, { ...text('Sopa fría'), language: 'es' });
+  mine = await get(ana, id);
+  assert.deepEqual([mine.language, mine.translation, mine.originalTitle], ['es', null, 'Soup']);
+  await ana('POST', `/recipes/${id}/restore`);
+  assert.equal((await get(ana, id)).translation.title, 'Soup (es)', 'al volver a la original vuelve su traducción');
 });

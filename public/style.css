@@ -227,6 +227,9 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .macro-fields { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem .75rem; margin-top: .6rem; }
 .macro-fields label { font-weight: 500; }
 .people small { display: block; }
+.language { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin: .75rem 0 1rem; }
+.language button { min-height: 2.75rem; padding-inline: 1.1rem; }
+.language-field { margin: 1.5rem 0; }
 .places { flex: 1 0 100%; }
 .places ul { margin: 0; padding: 0; list-style: none; }
 .places li { padding: .7rem 0; border-bottom: 1px solid var(--line); }

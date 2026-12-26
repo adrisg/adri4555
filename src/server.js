@@ -10,6 +10,7 @@ import { REACTIONS } from './calendars.js';
 import { UserError } from './errors.js';
 import { imageType } from './fetch-page.js';
 import { sharedLink } from './import.js';
+import { LANGUAGES, baseLanguage } from './languages.js';
 import { EditedNutrition, editNutrition } from './nutrition.js';
 import { createUpdates } from './updates.js';
 import { UTENSILS } from './utensils.js';
@@ -49,9 +50,12 @@ const EditedRecipe = z.object({
   utensils: z.array(z.enum(UTENSILS)).max(UTENSILS.length),
   notes: Optional(10_000),
   nutrition: EditedNutrition.nullish(),
+  // Al editar una traducción, la receta pasa a estar en ese idioma.
+  language: z.enum(Object.keys(LANGUAGES)).optional(),
   // Sin foto se queda la que hubiera; null la quita.
   photo: z.base64().max(4_000_000).regex(/^\/9j\//).nullish(),
 });
+const Language = z.object({ language: z.enum(Object.keys(LANGUAGES)) });
 const Day = z.iso.date();
 const EditedCalendar = z.object({
   name: Text(60).min(1),
@@ -77,7 +81,7 @@ const ImportBody = z.object({
     .optional(),
 });
 
-export function createApp({ db, queue, estimateNutrition, updates = createUpdates() }) {
+export function createApp({ db, queue, estimateNutrition, translate, updates = createUpdates() }) {
   const auth = createAuth({ db });
 
   const cookieToken = (req) => /(?:^|;\s*)sesion=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
@@ -169,6 +173,11 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     if (!user.isAdmin) throw new UserError(403, 'Solo puede hacerlo un administrador.');
   }
 
+  const entryTitle = (user) => (entry) => {
+    const recipe = entry.recipeId && db.anyRecipe(entry.recipeId);
+    return recipe ? { ...entry, title: withTitle(user)(recipe).title } : entry;
+  };
+
   const photoId = (image) => /^\/api\/photos\/([0-9a-f]{64})(?:#|$)/.exec(image ?? '')?.[1];
   function sendPhoto(res, id) {
     const data = id && db.photo(id);
@@ -176,6 +185,11 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     res.writeHead(200, { 'content-type': imageType(Buffer.from(data)) ?? 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' });
     res.end(data);
   }
+
+  // La traducción guardada al idioma de quien la ve, si la receta está en otro.
+  const translationFor = (recipe, user) => (needsTranslation(recipe, user) ? db.translation(recipe, user.language) : null);
+  const needsTranslation = (recipe, user) => ![null, user.language].includes(baseLanguage(recipe.language));
+  const withTitle = (user) => (recipe) => ({ ...recipe, title: translationFor(recipe, user)?.title ?? recipe.title });
 
   function requireShared(token) {
     const recipe = db.sharedRecipe(token);
@@ -215,6 +229,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
   const savePhoto = (photo) => (photo ? db.addPhoto(Buffer.from(photo, 'base64')) : null);
 
   const calculating = new Set(); // Cuentas con un cálculo en marcha: uno cada vez.
+  const translating = new Set();
 
   const routes = [
     ['GET', '/me', ({ user }) => ({
@@ -222,6 +237,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       cookbooks: db.cookbooks(user.id),
       reads: db.reads(user.id),
       utensils: UTENSILS,
+      languages: LANGUAGES,
       requests: user.isAdmin ? db.rereadRequests().length : 0,
       updateAvailable: user.isAdmin && Boolean(updates.status()?.news.length),
     })],
@@ -231,6 +247,9 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     }],
     ['POST', '/me/username', async ({ req, user }) => {
       auth.changeUsername(user, (await readBody(req, NewUsername)).username);
+    }],
+    ['POST', '/me/language', async ({ req, user }) => {
+      db.setLanguage(user.id, (await readBody(req, Language, 'Ese idioma no está en la lista.')).language);
     }],
     ['POST', '/me/password', async ({ req, user }) => {
       await auth.changePassword(user, await readBody(req, NewPassword), cookieToken(req));
@@ -292,12 +311,12 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       db.removeCookbook(requireSharedOwner(id, user).id);
     }],
     ['GET', '/cookbooks/:id/recipes', ({ user, ids: [id], query }) =>
-      db.recipes(requireCookbook(id, user).id, query.get('q') ?? '')],
+      db.recipes(requireCookbook(id, user).id, query.get('q') ?? '').map(withTitle(user))],
     // Receta escrita a mano, sin pasar por la IA.
     ['POST', '/cookbooks/:id/recipes', async ({ req, user, ids: [id] }) => {
       const { photo, ...recipe } = await readBody(req, EditedRecipe, BAD_RECIPE);
       const cookbook = requireCookbook(id, user);
-      return db.addRecipe({ ...recipe, nutrition: editNutrition(recipe.nutrition), language: 'es', image: savePhoto(photo) }, { cookbookId: cookbook.id, userId: user.id });
+      return db.addRecipe({ ...recipe, nutrition: editNutrition(recipe.nutrition), language: recipe.language ?? user.language, image: savePhoto(photo) }, { cookbookId: cookbook.id, userId: user.id });
     }],
     // El id es el hash de la foto: solo lo conoce quien ha visto una receta que la lleva.
     ['GET', '/photos/:hash', ({ res, ids: [id] }) => {
@@ -326,7 +345,7 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     ['GET', '/calendars/:id', ({ user, ids: [id], query }) => {
       const calendar = requireCalendar(id, user);
       const [from, to] = ['from', 'to'].map((name) => Day.safeParse(query.get(name)).data);
-      return { ...calendar, members: db.calendarMembers(calendar.id), entries: from && to ? db.entries(calendar.id, from, to) : [] };
+      return { ...calendar, members: db.calendarMembers(calendar.id), entries: from && to ? db.entries(calendar.id, from, to).map(entryTitle(user)) : [] };
     }],
     ['PUT', '/calendars/:id', async ({ req, user, ids: [id] }) => {
       const { name, meals } = await readBody(req, EditedCalendar, 'Pon un nombre al calendario y a cada comida. Puede haber de 1 a 10 comidas.');
@@ -424,14 +443,14 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
     ['DELETE', '/jobs/:id', ({ user, ids: [id] }) => {
       db.removeJob(requireJob(id, user).id);
     }],
-    ['GET', '/recipes', ({ user }) => db.allRecipes(user.id)],
+    ['GET', '/recipes', ({ user }) => db.allRecipes(user.id).map(withTitle(user))],
     ['GET', '/recipes/:id', ({ user, ids: [id] }) => {
       const recipe = requireRecipe(id, user);
       // Vista desde un calendario, no se dice en qué recetario ajeno está.
       const hidden = !inCookbooks(recipe, user) && { cookbookId: null, cookbookName: null, cookbookOwnerId: null };
       const editable = canEdit(recipe, user);
       const originalTitle = (inCookbooks(recipe, user) && db.originalOf(recipe.id)?.recipe.title) || null;
-      return { ...recipe, ...hidden, alsoIn: db.alsoIn(recipe.id, user.id), originalTitle, canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id) };
+      return { ...recipe, ...hidden, alsoIn: db.alsoIn(recipe.id, user.id), originalTitle, language: baseLanguage(recipe.language), translation: translationFor(recipe, user), canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id) };
     }],
     ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
       const { cookbookId } = await readBody(req, Copy);
@@ -453,12 +472,28 @@ export function createApp({ db, queue, estimateNutrition, updates = createUpdate
       db.updateRecipe(Number(id), {
         ...edited,
         nutrition: edited.nutrition === undefined ? nutrition : editNutrition(edited.nutrition, nutrition),
-        language,
+        language: edited.language ?? language,
         image: photo === undefined ? image : savePhoto(photo),
         sources,
         audio,
         edited: true,
       });
+    }],
+    // La traduce al idioma de quien la pide. Solo gasta una lectura si nadie la había traducido ya.
+    ['POST', '/recipes/:id/translate', async ({ user, ids: [id] }) => {
+      const recipe = requireRecipe(id, user);
+      if (!needsTranslation(recipe, user)) throw new UserError(400, 'La receta ya está en tu idioma.');
+      if (translationFor(recipe, user)) return;
+      if (translating.has(user.id)) throw new UserError(429, 'Ya se está traduciendo otra receta. Espera un momento.');
+      db.requireReads(user.id);
+      translating.add(user.id);
+      try {
+        const translated = await translate(recipe, user.language);
+        db.countRead(user.id);
+        db.saveTranslation(recipe, user.language, translated);
+      } finally {
+        translating.delete(user.id);
+      }
     }],
     // Gasta una lectura, porque también usa la IA.
     ['POST', '/recipes/:id/nutrition', async ({ user, ids: [id] }) => {

@@ -743,6 +743,19 @@ async function appScreen() {
   ];
 }
 
+function languageField() {
+  const input = el('select', {}, Object.entries(me.languages).map(([value, name]) => el('option', { value, textContent: name[0].toUpperCase() + name.slice(1), selected: value === me.user.language })));
+  input.addEventListener('change', attempt(async () => {
+    await send('POST', '/me/language', { language: input.value });
+    me.user.language = input.value;
+    untranslated.clear();
+    say('Idioma guardado.');
+  }));
+  return el('div', { className: 'language-field' },
+    el('label', {}, 'Idioma de las recetas', input),
+    el('p', { className: 'muted', textContent: 'En las recetas que estén en otro idioma podrás pulsar Traducir.' }));
+}
+
 function accountScreen() {
   const { username, isAdmin } = me.user;
   return [
@@ -752,6 +765,7 @@ function accountScreen() {
       isAdmin && el('p', { className: 'muted', textContent: 'Administrador' }),
       el('p', { textContent: 'Para que te añadan a un recetario, di este nombre de usuario.' }),
       !isAdmin && el('p', { textContent: readsLeft() }),
+      languageField(),
       el('div', { className: 'manage' },
         el('button', { className: 'quiet', textContent: 'Cambiar nombre', onclick: openUsername }),
         el('button', { className: 'quiet', textContent: 'Cambiar contraseña', onclick: openPassword }),
@@ -1150,6 +1164,7 @@ function recipeArticle(r, top, manage) {
       r.image && cover(r.title, r.image),
       el('h1', { textContent: r.title }),
       r.addedBy && r.addedById !== me?.user.id && el('p', { className: 'muted', textContent: `Añadida por ${r.addedBy}` }),
+      r.notice,
       r.note && el('p', { className: 'muted', textContent: r.note }),
       r.originalTitle && el('p', { className: 'muted', textContent: r.originalTitle === r.title ? 'Modificada' : `Modificada, de «${r.originalTitle}»` }),
       r.summary && el('p', { className: 'summary', textContent: r.summary }),
@@ -1187,15 +1202,56 @@ function recipeArticle(r, top, manage) {
   ];
 }
 
+// Las que se han pedido ver en su idioma aunque estén traducidas, hasta cerrar la app.
+const untranslated = new Set();
+const languageName = (code) => me.languages[code] ?? new Intl.DisplayNames('es', { type: 'language' }).of(code);
+// La receta tal como se enseña: traducida si se puede y no se ha pedido la original.
+function inMyLanguage(r) {
+  if (!r.translation || untranslated.has(r.id)) return r;
+  const originalTitle = r.originalTitle === r.title ? r.translation.title : r.originalTitle;
+  return { ...r, ...r.translation, originalTitle, language: me.user.language, translatedFrom: r.language };
+}
+function languageNotice(r) {
+  const { language } = me.user;
+  if (r.translatedFrom || r.translation) {
+    const from = languageName(r.translatedFrom ?? r.language);
+    return el('div', { className: 'language' },
+      el('span', { className: 'muted', textContent: r.translatedFrom ? `Traducida del ${from}` : `En ${from}` }),
+      el('button', {
+        className: 'quiet',
+        textContent: `Ver en ${r.translatedFrom ? from : languageName(language)}`,
+        onclick: () => {
+          if (r.translatedFrom) untranslated.add(r.id);
+          else untranslated.delete(r.id);
+          return render();
+        },
+      }));
+  }
+  if (!r.language || r.language === language) return null;
+  return el('div', { className: 'language' },
+    el('span', { className: 'muted', textContent: `Está en ${languageName(r.language)}` }),
+    el('button', {
+      className: 'quiet',
+      textContent: `Traducir al ${languageName(language)}`,
+      onclick: attempt(async () => {
+        say('Traduciendo la receta…', { busy: true });
+        await send('POST', `/recipes/${r.id}/translate`);
+        untranslated.delete(r.id);
+        if (location.hash === `#/receta/${r.id}`) await render();
+        say('Traducida. La próxima vez la verás así.');
+      }),
+    }));
+}
+
 async function recipeScreen(id) {
-  const r = await api(`/recipes/${id}`);
+  const r = inMyLanguage(await api(`/recipes/${id}`));
   const calculate = attempt(async () => {
     say('Calculando las calorías…', { busy: true });
     await send('POST', `/recipes/${id}/nutrition`);
     if (location.hash === `#/receta/${id}`) await render();
     say('Calorías calculadas.');
   });
-  return recipeArticle(r,
+  return recipeArticle({ ...r, notice: languageNotice(r) },
     el('div', { className: 'top' },
       fromCalendar || !r.cookbookId
         ? iconLink('back', 'Volver al calendario', '#/calendario')
@@ -1277,7 +1333,7 @@ const EMPTY_RECIPE = { title: '', ingredients: [], steps: [], utensils: [], imag
 
 // Sin id, escribe una receta nueva en el recetario indicado.
 async function editScreen(id, bookId) {
-  const r = id ? await api(`/recipes/${id}`) : EMPTY_RECIPE;
+  const r = id ? inMyLanguage(await api(`/recipes/${id}`)) : EMPTY_RECIPE;
   const book = me.cookbooks.find((b) => b.id === Number(bookId)) ?? me.cookbooks[0];
   const back = id ? `#/receta/${id}` : bookLink(book.id);
   const area = (label, value, rows, hint) => {
@@ -1323,6 +1379,7 @@ async function editScreen(id, bookId) {
     el('div', { className: 'top' }, iconLink('back', 'Volver sin guardar', back)),
     el('div', { className: 'narrow' },
       el('h1', { textContent: id ? 'Editar receta' : 'Nueva receta' }),
+      r.translatedFrom && el('p', { className: 'muted', textContent: `Estás cambiando la traducción: la receta se guardará en ${languageName(r.language)}. Para cambiar la que está en ${languageName(r.translatedFrom)}, ábrela antes en ese idioma.` }),
       r.alsoIn?.length > 0 && el('p', { className: 'muted', textContent: `Solo cambiará en «${r.cookbookName}». En ${r.alsoIn.map((name) => `«${name}»`).join(', ')} seguirá como está.` }),
       id && !r.edited && el('p', { className: 'muted', textContent: 'La original se guarda, por si quieres volver a ella.' }),
       el('form', {
@@ -1340,6 +1397,7 @@ async function editScreen(id, bookId) {
             notes: notes.input.value,
             nutrition: Object.fromEntries(macros.map(([key, f]) => [key, f.input.value === '' ? null : Number(f.input.value)])),
             photo,
+            ...(r.translatedFrom && { language: r.language }),
           };
           const saved = id ? await send('PUT', `/recipes/${id}`, recipe) : await send('POST', `/cookbooks/${book.id}/recipes`, recipe);
           location.replace(id ? back : `#/receta/${saved.id}`);
