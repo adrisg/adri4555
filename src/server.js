@@ -228,6 +228,12 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
   const needsTranslation = (recipe, user) => ![null, user.language].includes(baseLanguage(recipe.language));
   const withTitle = (user) => (recipe) => ({ ...recipe, title: translationFor(recipe, user)?.title ?? recipe.title });
 
+  // Lo que enseñan las listas: ni los pasos ni los ingredientes, que con muchas recetas tardarían en bajar al móvil.
+  const brief = (user) => (recipe) => {
+    const { id, title, image, totalMinutes, ingredients, utensils, same, addedBy } = withTitle(user)(recipe);
+    return { id, title, image, totalMinutes, ingredients: ingredients.length, utensils, same, addedBy };
+  };
+
   async function translateTo(recipe, language, user) {
     if (translating.has(user.id)) throw new UserError(429, 'Ya se está traduciendo otra receta. Espera un momento.');
     db.requireReads(user.id);
@@ -277,7 +283,6 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
   }
 
   const savePhoto = (photo) => (photo ? db.addPhoto(Buffer.from(photo, 'base64')) : null);
-
 
   const routes = [
     ['GET', '/me', ({ user }) => ({
@@ -360,7 +365,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
       db.removeCookbook(requireSharedOwner(id, user).id);
     }],
     ['GET', '/cookbooks/:id/recipes', ({ user, ids: [id], query }) =>
-      db.recipes(requireCookbook(id, user).id, query.get('q') ?? '').map(withTitle(user))],
+      db.recipes(requireCookbook(id, user).id, query.get('q') ?? '').map(brief(user))],
     // Receta escrita a mano, sin pasar por la IA.
     ['POST', '/cookbooks/:id/recipes', async ({ req, user, ids: [id] }) => {
       const { photo, ...recipe } = await readBody(req, EditedRecipe, BAD_RECIPE);
@@ -496,7 +501,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     ['DELETE', '/jobs/:id', ({ user, ids: [id] }) => {
       db.removeJob(requireJob(id, user).id);
     }],
-    ['GET', '/recipes', ({ user }) => db.allRecipes(user.id).map(withTitle(user))],
+    ['GET', '/recipes', ({ user }) => db.allRecipes(user.id).map(brief(user))],
     ['GET', '/recipes/:id', ({ user, ids: [id] }) => {
       const recipe = requireRecipe(id, user);
       // Vista desde un calendario, no se dice en qué recetario ajeno está.
@@ -577,7 +582,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     ['GET', '/discover', ({ user, query }) => {
       const found = db.discover({ query: query.get('q') ?? '', before: Number(query.get('before')) || null, hidden: user.isAdmin, limit: DISCOVER_PAGE + 1 });
       return {
-        recipes: found.slice(0, DISCOVER_PAGE).map(withTitle(user)).map(({ id, title, image, author, totalMinutes, hidden, ingredients }) => ({ id, title, image, author, totalMinutes, hidden, ingredients: ingredients.length })),
+        recipes: found.slice(0, DISCOVER_PAGE).map((recipe) => ({ ...brief(user)(recipe), author: recipe.author, hidden: recipe.hidden })),
         more: found.length > DISCOVER_PAGE,
         waiting: user.isAdmin ? db.unpublishedOriginals() : 0,
       };
@@ -637,7 +642,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     ['GET', '/admin/recipes/:id', ({ user, ids: [id] }) => {
       requireAdmin(user);
       const recipe = requireAny(db.anyRecipe(Number(id)));
-      const versions = db.everyRecipe().originals.find((r) => r.view === 'receta' && db.anyRecipe(r.id).same === recipe.same)?.versions ?? [];
+      const versions = db.everyRecipe().originals.find((r) => r.same === recipe.same)?.versions ?? [];
       return { ...recipe, originalTitle: db.originalOf(recipe.id)?.recipe.title ?? null, places: db.places(recipe.id), versions };
     }],
     ['GET', '/admin/recipes/:id/original', ({ user, ids: [id] }) => {

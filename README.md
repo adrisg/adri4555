@@ -4,7 +4,7 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 
 ## Cómo funciona
 
-- **Webs:** la IA (Claude Haiku 5.5) ordena la receta y resume los pasos. Si la IA falla y la web publica los datos de la receta, se guardan tal cual.
+- **Webs:** la IA (Claude Haiku 5.5) ordena la receta y redacta los pasos sin quitar detalles. Si la IA falla y la web publica los datos de la receta, se guardan tal cual.
 - **Vídeos de YouTube, TikTok, Instagram y Facebook:** se leen la descripción, los subtítulos y los comentarios del autor, según lo que permita cada web. Instagram y Facebook a menudo exigen iniciar sesión: en ese caso, comparte capturas. En los de hasta 5 minutos, además, se miran los fotogramas y, si no hay subtítulos, se transcribe el audio en tu propio servidor. Cada receta indica de dónde se ha leído.
 - **Textos y fotos:** los lee la IA.
 - **Cola de lectura:** lo compartido aparece al momento con su miniatura y se lee en segundo plano, de una en una.

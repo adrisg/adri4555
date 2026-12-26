@@ -69,12 +69,12 @@ async function open(address, accept) {
 
 export async function fetchPage(address) {
   try {
-    const { url, res, type } = await open(address, 'text/html,application/xhtml+xml');
+    const { res, type } = await open(address, 'text/html,application/xhtml+xml');
     if (!res.ok || !/html/i.test(type)) {
       await res.body?.cancel();
       throw new Error(`Respuesta ${res.status} ${type}`);
     }
-    return { url: url.href, html: await readText(res, type) };
+    return await readText(res, type);
   } catch (err) {
     if (err instanceof UserError) throw err;
     console.warn('No se pudo leer la página:', err.cause?.message ?? err.message);

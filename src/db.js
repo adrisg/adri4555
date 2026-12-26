@@ -427,7 +427,7 @@ export function openDb(path) {
         for (const key of keys) if (key && !known.has(key)) known.set(key, original);
       };
       const list = [...groups.values()];
-      for (const { recipe, same, edited } of list) if (!edited) addOriginal({ ...recipe, versions: [] }, same, recipe.sourceUrl);
+      for (const { recipe, same, edited } of list) if (!edited) addOriginal({ ...recipe, same, versions: [] }, same, recipe.sourceUrl);
       const modified = list.filter((g) => g.edited).map(({ recipe, baseSame }) => {
         const find = () => known.get(baseSame) ?? known.get(recipe.sourceUrl);
         const saved = !find() && api.originalOf(recipe.id)?.recipe;
