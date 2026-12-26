@@ -306,9 +306,11 @@ export function changeScreen(view, swap, direction) {
 
 // La pastilla resbala hasta la opción elegida, también si las pestañas se han vuelto a pintar en otra pantalla.
 let shownTabs = new Map();
-export function slideTabs(view) {
-  const before = shownTabs;
-  shownTabs = new Map();
+// Las de un panel van aparte: no hacen olvidar las de la pantalla que hay debajo.
+export function slideTabs(view, { panel = false } = {}) {
+  const before = panel ? new Map() : shownTabs;
+  const shown = new Map();
+  if (!panel) shownTabs = shown;
   for (const nav of view.querySelectorAll('.views')) {
     const key = nav.className;
     const previous = before.get(key);
@@ -338,7 +340,7 @@ export function slideTabs(view) {
       if (nav.offsetWidth !== width) place(false);
       width = nav.offsetWidth;
     }).observe(nav);
-    shownTabs.set(key, { x, w });
+    shown.set(key, { x, w });
   }
 }
 

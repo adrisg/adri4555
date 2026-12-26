@@ -1174,10 +1174,22 @@ test('descubrir: lo leído se publica avisando, y lo propio si se quiere', async
   assert.equal((await luis('POST', `/recipes/${copy.id}/publish`)).status, 403, 'lo leído de un enlace ya sale por el enlace');
   assert.equal((await ana('POST', `/recipes/${own.id}/publish`)).status, 200);
   const [card] = (await see(luis, '?q=azafran%20des-ana')).recipes;
-  assert.deepEqual([card.title, card.author], ['Arroz des-ana', 'des-ana']);
+  assert.deepEqual([card.title, card.author, card.modified], ['Arroz des-ana', 'des-ana', false]);
   const saved = (await luis('POST', `/discover/${card.id}/copy`, { cookbookId: book })).body;
   assert.equal((await luis('POST', `/discover/${card.id}/copy`, { cookbookId: book })).status, 409);
+  assert.equal((await luis('POST', `/recipes/${saved.id}/publish`)).status, 403, 'la copia de lo de otro no se publica como propia');
   assert.equal((await luis('PUT', `/recipes/${saved.id}`, edit('De Luis'))).status, 200);
+  assert.equal((await luis('POST', `/recipes/${saved.id}/publish`)).status, 200);
+  const credit = async (query) => (({ author, modified, origin, createdBy }) => [author, modified, origin, createdBy])((await see(ana, `?q=${query}`)).recipes[0]);
+  assert.deepEqual(await credit('de%20luis'), ['des-luis', true, undefined, undefined]);
+  await ana('PUT', `/recipes/${own.id}`, edit('Arroz des-ana'));
+  assert.deepEqual(await credit('arroz%20des-ana'), ['des-ana', false, undefined, undefined], 'corregir la propia no la hace modificada');
+  // Lo que la IA lee de un texto no es de nadie, hasta que alguien lo cambia.
+  const typed = await add(ana, { text: 'receta pegada', publish: true });
+  const readId = (await see(luis)).recipes[0].id;
+  assert.deepEqual((({ author, origin }) => [author, origin])((await luis('GET', `/discover/${readId}`)).body), [null, 'texto']);
+  await ana('PUT', `/recipes/${typed.id}`, edit('Pegada y cambiada'));
+  assert.deepEqual(await credit('pegada'), ['des-ana', true, 'texto', undefined]);
   assert.equal((await ana('GET', `/recipes/${own.id}`)).body.title, 'Arroz des-ana');
   await ana('DELETE', `/recipes/${own.id}/publish`);
   assert.deepEqual((await see(luis, '?q=azafran%20des-ana')).recipes, []);

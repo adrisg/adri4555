@@ -136,6 +136,11 @@ legend { padding: 0; font-weight: 600; }
 .views.account-tabs { grid-template-columns: repeat(4, auto); margin-bottom: 1.5rem; }
 @media (max-width: 24rem) { .account-tabs .button { font-size: .85rem; } }
 .views.two { grid-template-columns: repeat(2, 1fr); margin-top: 1rem; }
+.views.add-tabs { margin: 0 0 1.25rem; }
+/* Las dos pestañas ocupan el mismo hueco: así el panel no cambia de alto al pasar de una a otra. */
+.panes { display: grid; }
+.panes > * { grid-area: 1 / 1; min-width: 0; align-content: start; }
+.panes > .away { visibility: hidden; }
 .views button, .views .button { min-width: 0; min-height: 2.75rem; padding: .25rem; background: none; color: var(--muted); font-size: .975rem; transition: scale .5s var(--spring), color .2s; }
 .views [aria-pressed=true], .views [aria-current] { color: var(--text); }
 .week-nav { display: flex; align-items: center; gap: .5rem; max-width: 44rem; margin-bottom: .75rem; }
