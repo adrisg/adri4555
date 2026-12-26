@@ -1262,6 +1262,8 @@ function languageNotice(r) {
       className: 'quiet',
       textContent: `Traducir al ${languageName(language)}`,
       onclick: attempt(async () => {
+        const { unlimited, left } = me.reads;
+        if (!unlimited && left > 0 && !(await ask('¿Traducir la receta?', `Gastará una de tus lecturas. ${left === 1 ? 'Es la última que te queda.' : `Te quedan ${left}.`} Después podrás verla traducida siempre que quieras, sin gastar más.`, 'Traducir'))) return;
         say('Traduciendo la receta…', { busy: true });
         await send('POST', `/recipes/${r.id}/translate`);
         untranslated.delete(r.id);
