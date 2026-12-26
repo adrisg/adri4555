@@ -14,7 +14,7 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 - **Miniaturas con la comida:** de los vídeos y las fotos compartidas, la IA elige la imagen donde mejor se ve el plato y se recorta alrededor de él. Se guarda en el servidor, así que no caduca.
 - **Idioma de las recetas:** cada cuenta elige el suyo. Las recetas en otro idioma se pueden traducir con un botón; la traducción se guarda y vale para todos, sin tocar la original. A los administradores les salen en Cuenta → Recetas las que no están en español, para que decidan cuáles traducir.
 - **Compartir:** cada receta puede tener un enlace para verla sin cuenta. Quien tiene cuenta puede guardarse una copia. El enlace se quita cuando se quiera.
-- **Calorías y macros:** por ración, de la fuente o calculadas por la IA. Se pueden corregir a mano.
+- **Calorías y macros:** por ración, de la fuente o calculadas por la IA. Se pueden poner o corregir a mano. Calcularlas en una receta que no las trae lo piden los usuarios y lo aceptan los administradores.
 - **Límite de lecturas:** cada usuario puede leer 30 recetas al mes con la IA. Los administradores, que no tienen límite, cambian ese número para todos o para cada uno, y pueden dar lecturas extra.
 - **Calendario:** planifica las comidas de la semana con recetas o texto libre, y compártelo. Los administradores del calendario deciden qué se come y los demás reaccionan. Se eligen cuántas comidas hay al día, su nombre y su orden.
 - **Utensilios:** filtros para encontrar recetas por horno, airfryer, sartén y otros.

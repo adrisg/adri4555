@@ -705,27 +705,32 @@ async function everyRecipeScreen(id, saved) {
 }
 
 async function usersScreen() {
-  const [users, invitations, { limit }, requests] = await Promise.all([api('/users'), api('/invitations'), api('/reads'), api('/requests')]);
-  const answer = (method, request, message) => attempt(async () => {
-    await send(method, `/requests/${request.id}`);
-    await render();
+  const [users, invitations, { limit }, { reread, nutrition }] = await Promise.all([api('/users'), api('/invitations'), api('/reads'), api('/requests')]);
+  const answer = (method, path, message, busy) => attempt(async () => {
+    if (busy) say(busy, { busy: true });
+    await send(method, path);
+    if (location.hash === '#/usuarios') await render();
     say(message);
   });
+  const requests = [
+    ...reread.map((q) => ({ ...q, wants: 'volver a leerla', action: 'Volver a leer', path: `/requests/${q.id}`, done: 'Aceptada. Se está leyendo.' })),
+    ...nutrition.map((q) => ({ ...q, wants: 'calcular las calorías', action: 'Calcular', path: `/nutrition-requests/${q.id}`, done: 'Aceptada. Calorías calculadas.', busy: 'Calculando las calorías…' })),
+  ];
   const date = (ms) => new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'long' });
   return [
     el('div', { className: 'narrow' },
       accountTabs('usuarios'),
       el('h1', { textContent: 'Usuarios' }),
       requests.length > 0 && el('section', {},
-        el('h2', { textContent: 'Piden volver a leer' }),
+        el('h2', { textContent: 'Peticiones' }),
         el('ul', { className: 'requests' }, requests.map((q) => el('li', {},
           cover(q.title, q.image),
           el('div', {},
             el('strong', { textContent: q.title }),
-            el('small', { className: 'muted' }, `${q.username} · `, el('a', { href: q.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'ver original' })),
+            el('small', { className: 'muted' }, `${q.username} pide ${q.wants} · `, el('a', { href: `#/todas/${q.recipeId}`, textContent: 'ver receta' })),
             el('div', { className: 'answers' },
-              el('button', { textContent: 'Volver a leer', onclick: answer('POST', q, 'Aceptada. Se está leyendo.') }),
-              el('button', { className: 'quiet', textContent: 'Rechazar', onclick: answer('DELETE', q, 'Petición rechazada.') })),
+              el('button', { textContent: q.action, onclick: answer('POST', q.path, q.done, q.busy) }),
+              el('button', { className: 'quiet', textContent: 'Rechazar', onclick: answer('DELETE', q.path, 'Petición rechazada.') })),
           ),
         ))),
         el('h2', { textContent: 'Cuentas' })),
@@ -1304,7 +1309,18 @@ async function recipeScreen(id) {
           say('Esta es la original.');
         }),
       }),
-      r.canEdit && r.ingredients.length > 0 && (me.user.isAdmin || !r.nutrition) && el('button', { className: 'quiet', textContent: r.nutrition ? 'Recalcular calorías' : 'Calcular calorías', onclick: calculate }),
+      r.canEdit && r.ingredients.length > 0 && me.user.isAdmin && el('button', { className: 'quiet', textContent: r.nutrition ? 'Recalcular calorías' : 'Calcular calorías', onclick: calculate }),
+      r.canEdit && r.ingredients.length > 0 && !me.user.isAdmin && !r.nutrition && el('button', {
+        className: 'quiet',
+        disabled: r.nutritionRequested,
+        textContent: r.nutritionRequested ? 'Calorías pedidas' : 'Pedir las calorías',
+        onclick: attempt(async () => {
+          if (!(await ask('¿Pedir que se calculen las calorías?', 'Lo decide un administrador. Si las sabes, puedes ponerlas tú en Editar.', 'Enviar petición'))) return;
+          await send('POST', `/recipes/${id}/nutrition-request`);
+          await render();
+          say('Petición enviada a los administradores.');
+        }),
+      }),
       r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Abrir el enlace' }),
       r.sourceUrl && r.canEdit && !me.user.isAdmin && el('button', {
         className: 'quiet',

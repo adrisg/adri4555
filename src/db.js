@@ -104,6 +104,11 @@ export function openDb(path) {
 
   // Cada texto se traduce una vez a cada idioma, y sirve para todos los recetarios que tengan esa misma receta.
   db.exec('CREATE TABLE IF NOT EXISTS translations (hash TEXT NOT NULL, language TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (hash, language))');
+  db.exec(`CREATE TABLE IF NOT EXISTS nutrition_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_id INTEGER NOT NULL UNIQUE REFERENCES recipes ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE
+  )`);
   // Las que un administrador ha decidido no traducir.
   db.exec('CREATE TABLE IF NOT EXISTS untranslated (hash TEXT PRIMARY KEY)');
 
@@ -410,6 +415,14 @@ export function openDb(path) {
            FROM reread_requests q JOIN recipes r ON r.id = q.recipe_id JOIN users u ON u.id = q.user_id ORDER BY q.id`),
     // Al releer una receta quedan atendidas las peticiones de todas sus copias.
     attendRequests: (recipeId) => run('DELETE FROM reread_requests WHERE recipe_id IN (SELECT id FROM recipes WHERE same = (SELECT same FROM recipes WHERE id = ?))', recipeId),
+    // Lo mismo para calcular las calorías. Si entretanto alguien las ha puesto a mano, ya no hace falta y no sale.
+    requestNutrition: (recipeId, userId) => run('INSERT OR IGNORE INTO nutrition_requests (recipe_id, user_id) VALUES (?, ?)', recipeId, userId),
+    hasNutritionRequest: (recipeId) => Boolean(get('SELECT 1 FROM nutrition_requests WHERE recipe_id = ?', recipeId)),
+    nutritionRequests: () =>
+      all(`SELECT q.id, q.recipe_id AS recipeId, u.username, json_extract(r.data, '$.title') AS title, json_extract(r.data, '$.image') AS image
+           FROM nutrition_requests q JOIN recipes r ON r.id = q.recipe_id JOIN users u ON u.id = q.user_id
+           WHERE json_extract(r.data, '$.nutrition') IS NULL ORDER BY q.id`),
+    attendNutrition: (recipeId) => run('DELETE FROM nutrition_requests WHERE recipe_id IN (SELECT id FROM recipes WHERE same = (SELECT same FROM recipes WHERE id = ?))', recipeId),
     removeRereadRequest: (id) => run('DELETE FROM reread_requests WHERE id = ?', id).changes > 0,
     shareToken: (id) => get('SELECT token FROM shares WHERE recipe_id = ?', id)?.token ?? null,
     share(id, token) {

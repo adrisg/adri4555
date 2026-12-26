@@ -160,6 +160,31 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     if (!recipe.sourceUrl) throw new UserError(400, NO_LINK);
     return recipe;
   }
+  const calculating = new Set(); // Cuentas con un cálculo en marcha: uno cada vez.
+  function requireIngredients(recipe) {
+    if (!recipe.ingredients.length) throw new UserError(400, 'Añade antes los ingredientes.');
+  }
+  async function calculate(recipe, user) {
+    requireIngredients(recipe);
+    if (calculating.has(user.id)) throw new UserError(429, 'Ya se está calculando otra receta. Espera un momento.');
+    calculating.add(user.id);
+    try {
+      const nutrition = await estimateNutrition(recipe);
+      db.countRead(user.id);
+      // Mientras tanto pueden haberla cambiado o borrado.
+      const { same } = requireAny(db.anyRecipe(recipe.id));
+      if (same !== recipe.same) throw new UserError(409, 'La receta ha cambiado mientras se calculaba. Inténtalo otra vez.');
+      db.setNutrition(recipe.id, nutrition);
+      db.attendNutrition(recipe.id);
+    } finally {
+      calculating.delete(user.id);
+    }
+  }
+  function requireNutritionRequest(id) {
+    const request = db.nutritionRequests().find((q) => q.id === Number(id));
+    if (!request) throw new UserError(404, 'Esa petición ya no está.');
+    return request;
+  }
   function requireAny(recipe) {
     if (!recipe) throw new UserError(404, 'No encuentro esa receta.');
     return recipe;
@@ -242,7 +267,6 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
 
   const savePhoto = (photo) => (photo ? db.addPhoto(Buffer.from(photo, 'base64')) : null);
 
-  const calculating = new Set(); // Cuentas con un cálculo en marcha: uno cada vez.
 
   const routes = [
     ['GET', '/me', ({ user }) => ({
@@ -251,7 +275,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
       reads: db.reads(user.id),
       utensils: UTENSILS,
       languages: LANGUAGES,
-      requests: user.isAdmin ? db.rereadRequests().length : 0,
+      requests: user.isAdmin ? db.rereadRequests().length + db.nutritionRequests().length : 0,
       pendingTranslations: user.isAdmin ? db.pendingTranslations().length : 0,
       updateAvailable: user.isAdmin && Boolean(updates.status()?.news.length),
     })],
@@ -464,7 +488,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
       const hidden = !inCookbooks(recipe, user) && { cookbookId: null, cookbookName: null, cookbookOwnerId: null };
       const editable = canEdit(recipe, user);
       const originalTitle = (inCookbooks(recipe, user) && db.originalOf(recipe.id)?.recipe.title) || null;
-      return { ...recipe, ...hidden, alsoIn: db.alsoIn(recipe.id, user.id), originalTitle, language: baseLanguage(recipe.language), translation: translationFor(recipe, user), canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id) };
+      return { ...recipe, ...hidden, alsoIn: db.alsoIn(recipe.id, user.id), originalTitle, language: baseLanguage(recipe.language), translation: translationFor(recipe, user), canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id), nutritionRequested: editable && db.hasNutritionRequest(recipe.id) };
     }],
     ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
       const { cookbookId } = await readBody(req, Copy);
@@ -500,23 +524,17 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
       if (translationFor(recipe, user)) return;
       await translateTo(recipe, user.language, user);
     }],
-    // Gasta una lectura, porque también usa la IA.
+    // Usa la IA, así que lo hacen los administradores. Los demás lo piden, o ponen los valores a mano.
     ['POST', '/recipes/:id/nutrition', async ({ user, ids: [id] }) => {
       const recipe = requireEditable(id, user);
-      if (recipe.nutrition && !user.isAdmin) throw new UserError(403, 'Solo un administrador puede volver a calcularlas. Puedes corregirlas en Editar.');
-      if (!recipe.ingredients.length) throw new UserError(400, 'Añade antes los ingredientes.');
-      if (calculating.has(user.id)) throw new UserError(429, 'Ya se está calculando otra receta. Espera un momento.');
-      db.requireReads(user.id);
-      calculating.add(user.id);
-      try {
-        const nutrition = await estimateNutrition(recipe);
-        db.countRead(user.id);
-        // Mientras tanto pueden haberla cambiado o borrado.
-        requireEditable(id, user);
-        db.setNutrition(recipe.id, nutrition);
-      } finally {
-        calculating.delete(user.id);
-      }
+      requireAdmin(user);
+      await calculate(recipe, user);
+    }],
+    ['POST', '/recipes/:id/nutrition-request', ({ user, ids: [id] }) => {
+      const recipe = requireEditable(id, user);
+      if (recipe.nutrition) throw new UserError(400, 'La receta ya tiene las calorías. Puedes corregirlas en Editar.');
+      requireIngredients(recipe);
+      db.requestNutrition(recipe.id, user.id);
     }],
     ['GET', '/recipes/:id/original', ({ user, ids: [id] }) => {
       const recipe = requireRecipe(id, user);
@@ -578,7 +596,18 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     }],
     ['GET', '/requests', ({ user }) => {
       requireAdmin(user);
-      return db.rereadRequests().map(({ id, title, image, username, sourceUrl }) => ({ id, title, image, username, sourceUrl }));
+      return {
+        reread: db.rereadRequests().map(({ id, recipeId, title, image, username, sourceUrl }) => ({ id, recipeId, title, image, username, sourceUrl })),
+        nutrition: db.nutritionRequests(),
+      };
+    }],
+    ['POST', '/nutrition-requests/:id', async ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      await calculate(db.anyRecipe(requireNutritionRequest(id).recipeId), user);
+    }],
+    ['DELETE', '/nutrition-requests/:id', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      db.attendNutrition(requireNutritionRequest(id).recipeId);
     }],
     ['POST', '/requests/:id', ({ user, ids: [id] }) => {
       requireAdmin(user);

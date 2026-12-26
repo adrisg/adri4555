@@ -686,11 +686,34 @@ test('calorías y macros: calcular, corregir y conservar', async () => {
   await ana('PUT', path, { ...base, nutrition: { calories: null, protein: null, carbs: null, fat: null } });
   assert.equal(await now(), null);
 
-  assert.equal((await otro('POST', `${path}/nutrition`)).status, 404);
+  // Calcularlas lo decide un administrador; los demás lo piden.
+  const boss = await newAdmin('mac-jefa');
+  const admin = (...args) => call(boss, ...args);
+  const requests = async () => (await admin('GET', '/requests')).body.nutrition.filter((q) => q.username === 'mac-ana');
+  assert.equal((await ana('POST', `${path}/nutrition`)).status, 403);
+  assert.equal((await otro('POST', `${path}/nutrition-request`)).status, 404);
   const { left } = (await ana('GET', '/me')).body.reads;
-  assert.equal((await ana('POST', `${path}/nutrition`)).status, 200);
+  for (let i = 0; i < 2; i++) assert.equal((await ana('POST', `${path}/nutrition-request`)).status, 200);
+  assert.equal((await ana('GET', path)).body.nutritionRequested, true);
+  let [request, ...others] = await requests();
+  assert.deepEqual([request.recipeId, request.title, others.length], [recipe.id, recipe.title, 0]);
+  assert.ok((await admin('GET', '/me')).body.requests >= 1);
+  for (const method of ['POST', 'DELETE']) assert.equal((await ana(method, `/nutrition-requests/${request.id}`)).status, 403);
+  // Rechazada, se puede volver a pedir.
+  assert.equal((await admin('DELETE', `/nutrition-requests/${request.id}`)).status, 200);
+  assert.deepEqual([await now(), (await ana('GET', path)).body.nutritionRequested], [null, false]);
+  await ana('POST', `${path}/nutrition-request`);
+  // Si las pone a mano mientras espera, la petición desaparece y no se le pisan.
+  await ana('PUT', path, { ...base, nutrition: same });
+  assert.deepEqual(await requests(), []);
+  assert.equal((await ana('POST', `${path}/nutrition-request`)).status, 400);
+  await ana('PUT', path, { ...base, nutrition: { calories: null, protein: null, carbs: null, fat: null } });
+  [request] = await requests();
+  assert.equal((await admin('POST', `/nutrition-requests/${request.id}`)).status, 200);
   assert.equal((await now()).calories, 500);
-  assert.equal((await ana('GET', '/me')).body.reads.left, left - 1);
+  assert.deepEqual(await requests(), []);
+  assert.equal((await admin('POST', `/nutrition-requests/${request.id}`)).status, 404);
+  assert.equal((await ana('GET', '/me')).body.reads.left, left, 'no le gasta lecturas');
 });
 
 test('compartir una receta con un enlace', async () => {
@@ -797,7 +820,7 @@ test('cada enlace se lee una vez y solo los administradores lo vuelven a leer', 
   await ana('POST', `/recipes/${back.id}/reread-request`);
   assert.equal((await ana('GET', `/recipes/${back.id}`)).body.rereadRequested, true);
   assert.equal((await ana('GET', '/requests')).status, 403);
-  const [request, ...others] = (await admin('GET', '/requests')).body;
+  const [request, ...others] = (await admin('GET', '/requests')).body.reread;
   assert.deepEqual([request.title, request.username, request.sourceUrl, others.length], ['Mi versión', 'rel-ana', url, 0]);
   assert.equal((await admin('GET', '/me')).body.requests, 1);
   assert.equal((await ana('GET', '/me')).body.requests, 0);
@@ -812,14 +835,9 @@ test('cada enlace se lee una vez y solo los administradores lo vuelven a leer', 
 
   // Rechazar la quita sin tocar la receta.
   await ana('POST', `/recipes/${back.id}/reread-request`);
-  const [again] = (await admin('GET', '/requests')).body;
+  const [again] = (await admin('GET', '/requests')).body.reread;
   assert.equal((await admin('DELETE', `/requests/${again.id}`)).status, 200);
   assert.equal((await ana('GET', `/recipes/${back.id}`)).body.rereadRequested, false);
-
-  // Calcular por primera vez sí; recalcular, solo administradores.
-  await ana('PUT', `/recipes/${back.id}`, { ...edit, nutrition: null });
-  assert.equal((await ana('POST', `/recipes/${back.id}/nutrition`)).status, 200);
-  assert.equal((await ana('POST', `/recipes/${back.id}/nutrition`)).status, 403);
 });
 
 test('los administradores ven todas las recetas y los originales', async () => {
@@ -874,7 +892,9 @@ test('la misma receta en varios recetarios, hasta que alguien la edita', async (
 
   // Calcular las calorías en una vale para todas.
   db.setNutrition(id, null);
-  await ana('POST', `/recipes/${id}/nutrition`);
+  await ana('POST', `/recipes/${id}/nutrition-request`);
+  const [{ id: request }] = (await admin('GET', '/requests')).body.nutrition.filter((q) => q.recipeId === id);
+  await admin('POST', `/nutrition-requests/${request}`);
   assert.equal((await get(luis, other.id)).nutrition.calories, 500);
 
   // Al editar una, se separa y las demás siguen igual.
