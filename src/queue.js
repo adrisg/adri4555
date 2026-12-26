@@ -26,7 +26,11 @@ export function createQueue({ db, importer }) {
         }
       } else {
         // Lo que falla o se descarta no cuenta para el límite.
-        if (await importer.importRecipe(job.payload, target, progress, isWanted)) db.countRead(job.userId);
+        const recipe = await importer.importRecipe(job.payload, target, progress, isWanted);
+        if (recipe) {
+          db.countRead(job.userId);
+          if (job.payload.publish) db.publish(recipe);
+        }
       }
       db.removeJob(job.id);
     } catch (err) {

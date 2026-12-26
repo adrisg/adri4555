@@ -227,6 +227,12 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .macro-fields { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem .75rem; margin-top: .6rem; }
 .macro-fields label { font-weight: 500; }
 .people small { display: block; }
+.home-tabs { margin: 0 0 1.25rem; }
+.more { display: block; margin: 1.5rem auto 0; }
+.more[hidden] { display: none; }
+.notice button { margin-top: .75rem; }
+.publish { justify-content: space-between; }
+.publish small { display: block; font-weight: 400; }
 .language { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin: .75rem 0 1rem; }
 .language button { min-height: 2.75rem; padding-inline: 1.1rem; }
 .language-field { margin: 1.5rem 0; }

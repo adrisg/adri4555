@@ -154,8 +154,23 @@ function ask(title, detail, action) {
 // ---------- Importar ----------
 
 // Pone lo compartido en la cola del servidor y muestra el recetario, donde aparece su miniatura.
-async function importRecipe(payload) {
-  const { recipe, added, job } = await send('POST', '/import', payload);
+// Lo que se lee sale en Descubrir, y se avisa antes: de los enlaces, la primera vez; de lo propio, siempre.
+async function warnPublishing({ text = '', url = '', images = [] }) {
+  const seen = `aviso-publicar-${me.user.id}`;
+  const fromLink = !images.length && /https?:\/\//i.test(`${url} ${text}`);
+  if (fromLink && localStorage.getItem(seen)) return;
+  const accepted = await ask('Se publicará en Descubrir', fromLink
+    ? 'Las recetas que la app lee de un enlace se publican en Descubrir, donde las ven las demás cuentas. No se dice quién las ha guardado.'
+    : `Las demás cuentas verán la receta, con su foto si la tiene y tu nombre de usuario, «${me.user.username}». Después puedes quitarla. Si prefieres que no se publique, escríbela a mano.`, 'Leer y publicar');
+  if (!accepted) throw new Error('No se ha leído la receta.');
+  if (fromLink) localStorage.setItem(seen, 'si');
+}
+
+async function importRecipe(payload, { publish = true } = {}) {
+  // Un enlace de la propia app no se lee ni se publica: solo se copia.
+  const own = /(?:\/r\/|#\/compartida\/)[0-9a-f]{32}\b/.test(`${payload.url ?? ''} ${payload.text ?? ''}`);
+  if (publish && !own) await warnPublishing(payload);
+  const { recipe, added, job } = await send('POST', '/import', { ...payload, publish: publish && !own });
   if (recipe) {
     say(added ? `Guardada en «${recipe.cookbookName}».` : `Esta receta ya estaba en «${recipe.cookbookName}».`);
     return go(`#/receta/${recipe.id}`);
@@ -249,7 +264,7 @@ function openAdd() {
       if (text.value.trim()) submit(async () => ({ text: text.value }));
       else text.focus();
     },
-  }, text, cookbooks.length > 1 && el('label', {}, 'Guardar en', target), !me.reads.unlimited && el('p', { className: 'muted', textContent: readsLeft() }), problem, read, pick, write, photo);
+  }, text, cookbooks.length > 1 && el('label', {}, 'Guardar en', target), !me.reads.unlimited && el('p', { className: 'muted', textContent: readsLeft() }), el('p', { className: 'muted', textContent: 'Lo que lea la app se publicará en Descubrir. Lo que escribas a mano, solo si quieres.' }), problem, read, pick, write, photo);
   const sheet = openSheet('Añadir receta', form);
 }
 
@@ -680,7 +695,7 @@ async function everyRecipeScreen(id, saved) {
     el('div', { className: 'top' },
       iconLink('back', 'Volver a todas las recetas', '#/todas'),
       el('span', { className: 'spacer' }),
-      saved && el('button', { className: 'quiet', textContent: 'Guardar en mis recetas', onclick: attempt(() => importRecipe({ url: r.sourceUrl })) }),
+      saved && el('button', { className: 'quiet', textContent: 'Guardar en mis recetas', onclick: attempt(() => importRecipe({ url: r.sourceUrl }, { publish: false })) }),
     ),
     el('div', { className: 'manage' },
       r.originalTitle && el('a', { className: 'button quiet', href: `#/todas/${id}/original`, textContent: 'Ver la original' }),
@@ -1000,6 +1015,111 @@ async function utensilsScreen(selected) {
 }
 const utensilLink = (name) => `#/utensilios/${encodeURIComponent(name)}`;
 
+// Arriba de la pantalla de inicio: las propias y las de todos.
+function homeTabs(page) {
+  const tabs = el('nav', { className: 'views two home-tabs' }, [['Mis recetas', ''], ['Descubrir', 'descubrir']].map(([label, target]) => {
+    const link = el('a', { className: 'button', href: `#/${target}`, textContent: label });
+    if (target === page) link.setAttribute('aria-current', 'page');
+    return link;
+  }));
+  tabs.setAttribute('aria-label', 'Recetas');
+  return tabs;
+}
+
+const discovering = { text: '' }; // Se recuerda lo buscado al volver de una receta.
+async function discoverScreen() {
+  const load = (before = '') => api(`/discover?q=${encodeURIComponent(discovering.text)}&before=${before}`);
+  const list = el('ul', { className: 'grid' });
+  const none = el('div', { className: 'empty', hidden: true });
+  const search = el('input', { type: 'search', value: discovering.text, placeholder: 'Buscar por nombre o ingrediente' });
+  search.setAttribute('aria-label', 'Buscar en Descubrir');
+  const more = el('button', { className: 'quiet more', textContent: 'Ver más' });
+  let last = '';
+  const card = (r) => el('li', {}, el('a', { className: 'card', href: `#/descubrir/${r.id}` },
+    cover(r.title, r.image),
+    el('strong', { textContent: r.title }),
+    el('span', { className: 'muted', textContent: r.hidden ? 'Oculta' : r.author ? `De ${r.author}` : minutes(r.totalMinutes) ?? plural(r.ingredients, 'ingrediente', 'ingredientes') })));
+  const add = (page) => {
+    list.append(...page.recipes.map(card));
+    last = page.recipes.at(-1)?.id ?? '';
+    more.hidden = !page.more;
+  };
+  const fill = (page) => {
+    list.replaceChildren();
+    add(page);
+    none.hidden = page.recipes.length > 0;
+    none.replaceChildren(...(discovering.text
+      ? [el('strong', { textContent: 'Nada coincide con la búsqueda' })]
+      : [el('strong', { textContent: 'Aún no hay recetas publicadas' }), el('p', { className: 'muted', textContent: 'Aquí saldrán las que la app lea y las que la gente publique.' })]));
+  };
+  let latest = 0;
+  more.addEventListener('click', attempt(async () => {
+    const asked = latest;
+    const page = await load(last);
+    if (asked === latest) add(page);
+  }));
+  let timer;
+  search.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(attempt(async () => {
+      discovering.text = search.value;
+      const asked = ++latest;
+      const page = await load();
+      if (asked === latest) fill(page);
+    }), 200);
+  });
+  const first = await load();
+  fill(first);
+  return [
+    homeTabs('descubrir'),
+    first.waiting > 0 && el('div', { className: 'notice' },
+      el('p', { textContent: `Hay ${plural(first.waiting, 'receta leída', 'recetas leídas')} de enlaces sin publicar, de antes de que se avisara. Si las publicas, no se dirá quién las guardó.` }),
+      el('button', {
+        className: 'quiet',
+        textContent: 'Publicarlas',
+        onclick: attempt(async () => {
+          if (!(await ask('¿Publicar las recetas de enlaces?', `Todas las cuentas verán en Descubrir ${plural(first.waiting, 'receta', 'recetas')}, como se leyeron. Podrás ocultar las que quieras.`, 'Publicar'))) return;
+          await send('POST', '/admin/discover');
+          await render();
+          say('Publicadas en Descubrir.');
+        }),
+      })),
+    el('div', { className: 'search' }, icon('search'), search),
+    none,
+    list,
+    more,
+  ];
+}
+
+// Receta de Descubrir: se mira y se guarda, pero no se cambia.
+async function discoveredScreen(id) {
+  const path = `/discover/${id}`;
+  const found = await api(path);
+  const r = inMyLanguage({ ...found, id: `descubrir-${id}` });
+  const translated = Boolean(found.translation);
+  return recipeArticle({ ...r, notice: translated ? languageNotice(r) : r.language && r.language !== me.user.language && el('p', { className: 'muted', textContent: `Está en ${languageName(r.language)}. Podrás traducirla cuando la guardes.` }) , note: r.author && `De ${r.author}` },
+    el('div', { className: 'top' },
+      iconLink('back', 'Volver a Descubrir', '#/descubrir'),
+      el('span', { className: 'spacer' }),
+      r.mine
+        ? el('a', { className: 'button quiet', href: `#/receta/${r.mine.id}`, textContent: `Ya la tienes en ${r.mine.cookbookName}` })
+        : el('button', { className: 'primary', textContent: 'Guardar', onclick: () => openCopy(r, path) }),
+    ),
+    el('div', { className: 'manage' },
+      r.sourceUrl && el('a', { className: 'button quiet', href: r.sourceUrl, target: '_blank', rel: 'noreferrer', textContent: 'Abrir el enlace' }),
+      me.user.isAdmin && el('button', {
+        className: r.hidden ? 'quiet' : 'danger',
+        textContent: r.hidden ? 'Volver a mostrar' : 'Ocultar de Descubrir',
+        onclick: attempt(async () => {
+          await send(r.hidden ? 'DELETE' : 'POST', `${path}/hide`);
+          await render();
+          say(r.hidden ? 'Vuelve a verse en Descubrir.' : 'Ya solo la ven los administradores.');
+        }),
+      }),
+    ),
+  );
+}
+
 async function cookbookScreen(id) {
   const book = id ? me.cookbooks.find((b) => b.id === Number(id)) : me.cookbooks[0];
   if (!book) throw new Error('No encuentro ese recetario.');
@@ -1035,7 +1155,8 @@ async function cookbookScreen(id) {
                 : 'Añade una aquí o cópiala desde otro recetario.',
             }),
             el('button', { className: 'primary', textContent: 'Añadir receta', onclick: openAdd }),
-          ]),
+            book.personal && el('p', {}, el('a', { href: '#/descubrir', textContent: 'Descubrir recetas de otros' })),
+          ].filter(Boolean)),
     );
     list.replaceChildren(...pending.map((j) => jobCard(j, refresh)), ...items.filter((r) => !busy.has(r.id)).map(recipeCard));
   };
@@ -1076,7 +1197,7 @@ async function cookbookScreen(id) {
       iconLink('back', 'Volver a recetarios', '#/recetarios'),
       !book.personal && el('a', { className: 'button quiet', href: `#/recetario/${book.id}/personas` }, icon('people'), plural(book.memberCount, 'persona', 'personas')),
     ),
-    id ? el('h1', { textContent: book.name }) : el('div', { className: 'top' }, el('h1', { textContent: book.name })),
+    id ? el('h1', { textContent: book.name }) : homeTabs(''),
     searchBox,
     utensils,
     none,
@@ -1344,6 +1465,16 @@ async function recipeScreen(id) {
           location.hash = bookLink(r.cookbookId);
         }),
       }),
+      r.canPublish && el('button', {
+        className: 'quiet',
+        textContent: r.published ? 'Quitar de Descubrir' : 'Publicar en Descubrir',
+        onclick: attempt(async () => {
+          if (!r.published && !(await ask('¿Publicar en Descubrir?', `La verán las demás cuentas con tu nombre de usuario, «${me.user.username}», y podrán guardarse una copia. También verán los cambios que hagas.`, 'Publicar'))) return;
+          await send(r.published ? 'DELETE' : 'POST', `/recipes/${id}/publish`);
+          await render();
+          say(r.published ? 'Ya no está en Descubrir. Las copias que se hayan guardado siguen ahí.' : 'Publicada en Descubrir.');
+        }),
+      }),
       r.canEdit && el('button', {
         className: 'danger',
         textContent: 'Borrar receta',
@@ -1403,6 +1534,8 @@ async function editScreen(id, bookId) {
   const utensils = me.utensils.map((name) => el('input', { type: 'checkbox', value: name, checked: r.utensils?.includes(name) ?? false }));
   const macros = MACROS.map(({ key, field: label }) => [key, field(label, { type: 'number', inputMode: 'numeric', min: 0, step: 1, required: false, value: r.nutrition?.[key] ?? '' })]);
   const notes = area('Notas', r.notes ?? '', 3);
+  const publish = el('input', { type: 'checkbox' });
+  publish.setAttribute('role', 'switch');
 
   let photo; // undefined deja la que hay, null la quita.
   const file = el('input', { type: 'file', accept: 'image/*', hidden: true });
@@ -1446,8 +1579,9 @@ async function editScreen(id, bookId) {
             ...(r.translatedFrom && { language: r.language }),
           };
           const saved = id ? await send('PUT', `/recipes/${id}`, recipe) : await send('POST', `/cookbooks/${book.id}/recipes`, recipe);
+          if (publish.checked) await send('POST', `/recipes/${saved.id}/publish`);
           location.replace(id ? back : `#/receta/${saved.id}`);
-          say(id ? 'Cambios guardados.' : `Receta guardada en «${book.name}».`);
+          say(id ? 'Cambios guardados.' : `Receta guardada en «${book.name}»${publish.checked ? ' y publicada en Descubrir' : ''}.`);
         }),
       },
       title.row, preview, file, ingredients.row, steps.row, summary.row, servings.row,
@@ -1457,6 +1591,7 @@ async function editScreen(id, bookId) {
       el('fieldset', {}, el('legend', { textContent: 'Utensilios' }),
         el('div', { className: 'chips' }, utensils.map((u) => el('label', { className: 'chip' }, u, u.value)))),
       notes.row,
+      !id && el('label', { className: 'switch publish' }, el('span', {}, 'Publicar en Descubrir', el('small', { className: 'muted', textContent: `La verán las demás cuentas, con tu nombre de usuario (${me.user.username}).` })), publish),
       el('button', { textContent: id ? 'Guardar cambios' : 'Guardar receta' }),
       el('a', { className: 'button quiet', href: back, textContent: 'Cancelar' })),
     ),
@@ -2002,7 +2137,7 @@ function showBar(page) {
   const add = iconButton('plus', 'Añadir receta', openAdd);
   add.className = 'primary';
   bar.replaceChildren(
-    tab('home', 'Recetas', '#/', !page || page === 'utensilios'),
+    tab('home', 'Recetas', '#/', !page || ['utensilios', 'descubrir'].includes(page)),
     tab('calendar', 'Calendario', '#/calendario', page === 'calendario'),
     add,
     tab('books', 'Recetarios', '#/recetarios', page.startsWith('recetario')),
@@ -2041,6 +2176,7 @@ async function render() {
     else if (page === 'cuenta') nodes = accountScreen();
     else if (page === 'app') nodes = await appScreen();
     else if (page === 'usuarios') nodes = await usersScreen();
+    else if (page === 'descubrir') nodes = id ? await discoveredScreen(id) : await discoverScreen();
     else if (page === 'todas') nodes = id ? await (sub === 'original' ? originalScreen(id, `#/todas/${id}`, '/admin/recipes') : everyRecipeScreen(id, sub === 'guardada')) : await everyScreen();
     else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
     else if (page === 'calendario' && sub === 'ajustes') nodes = await calendarSettingsScreen(id);
@@ -2066,7 +2202,7 @@ async function render() {
   if (mine !== turn) return false;
   const update = () => {
     view.replaceChildren(...nodes.filter(Boolean));
-    if (me) showBar(page === 'todas' && id ? 'receta' : page);
+    if (me) showBar(['todas', 'descubrir'].includes(page) && id ? 'receta' : page);
     else bar.hidden = true;
     scrollTo(0, 0);
   };

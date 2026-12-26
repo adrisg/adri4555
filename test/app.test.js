@@ -1091,3 +1091,83 @@ test('los administradores deciden qué recetas se traducen al español', async (
   assert.deepEqual(await pending(), []);
   assert.equal((await ana('POST', `/recipes/${french}/translate`)).status, 200, 'quien la tiene aún puede traducirla');
 });
+
+test('descubrir: lo leído se publica avisando, y lo propio si se quiere', async () => {
+  const boss = await newAdmin('des-jefa');
+  const admin = (...args) => call(boss, ...args);
+  const [ana, luis] = await Promise.all(['des-ana', 'des-luis'].map(newAccount));
+  const bookOf = async (user) => (await user('GET', '/me')).body.cookbooks[0].id;
+  const see = async (user, query = '') => (await user('GET', `/discover${query}`)).body;
+  const byUrl = async (user, url) => { for (const { id } of (await see(user)).recipes) { const r = (await user('GET', `/discover/${id}`)).body; if (r.sourceUrl === url) return r; } return null; };
+  assert.equal((await call('', 'GET', '/discover')).status, 401);
+
+  // Sin haber avisado no se publica nada.
+  const [quiet, url] = ['https://blog.example/des-callada', 'https://blog.example/des-publica'];
+  await add(ana, { url: quiet });
+  assert.equal(await byUrl(luis, quiet), null);
+  const mine = await add(ana, { url, publish: true });
+  const seen = await byUrl(luis, url);
+  assert.equal(seen.title, AI_RECIPE.title);
+  assert.deepEqual([seen.author, seen.mine, 'recipeId' in seen, 'same' in seen], [null, null, false, false], 'no se dice quién la leyó');
+  // Las modificaciones de Ana no salen, y borrarla no la quita.
+  const edit = (title) => ({ title, summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: null, ingredients: ['Azafrán'], steps: ['Sala.'], utensils: [], notes: '' });
+  await ana('PUT', `/recipes/${mine.id}`, edit('Secreta'));
+  await ana('DELETE', `/recipes/${mine.id}`);
+  assert.equal((await luis('GET', `/discover/${seen.id}`)).body.title, AI_RECIPE.title);
+  // Guardarla no gasta lecturas, y no se repite.
+  const book = await bookOf(luis);
+  const { left } = (await luis('GET', '/me')).body.reads;
+  const copy = (await luis('POST', `/discover/${seen.id}/copy`, { cookbookId: book })).body;
+  assert.equal((await luis('POST', `/discover/${seen.id}/copy`, { cookbookId: book })).status, 409);
+  assert.equal((await luis('POST', `/discover/${seen.id}/copy`, { cookbookId: await bookOf(ana) })).status, 404);
+  assert.equal((await luis('GET', '/me')).body.reads.left, left);
+  assert.equal((await luis('GET', `/discover/${seen.id}`)).body.mine.id, copy.id);
+
+  // La escrita a mano es privada hasta que se publica.
+  const own = (await ana('POST', `/cookbooks/${await bookOf(ana)}/recipes`, edit('Arroz des-ana'))).body;
+  assert.deepEqual((await see(luis, '?q=des-ana')).recipes, []);
+  assert.deepEqual((({ canPublish, published }) => [canPublish, published])((await ana('GET', `/recipes/${own.id}`)).body), [true, false]);
+  assert.equal((await luis('POST', `/recipes/${own.id}/publish`)).status, 404);
+  assert.equal((await luis('POST', `/recipes/${copy.id}/publish`)).status, 403, 'lo leído de un enlace ya sale por el enlace');
+  assert.equal((await ana('POST', `/recipes/${own.id}/publish`)).status, 200);
+  const [card] = (await see(luis, '?q=azafran%20des-ana')).recipes;
+  assert.deepEqual([card.title, card.author], ['Arroz des-ana', 'des-ana']);
+  const saved = (await luis('POST', `/discover/${card.id}/copy`, { cookbookId: book })).body;
+  assert.equal((await luis('POST', `/discover/${card.id}/copy`, { cookbookId: book })).status, 409);
+  assert.equal((await luis('PUT', `/recipes/${saved.id}`, edit('De Luis'))).status, 200);
+  assert.equal((await ana('GET', `/recipes/${own.id}`)).body.title, 'Arroz des-ana');
+  await ana('DELETE', `/recipes/${own.id}/publish`);
+  assert.deepEqual((await see(luis, '?q=azafran%20des-ana')).recipes, []);
+  assert.equal((await luis('GET', `/discover/${card.id}`)).status, 404);
+
+  // Un administrador puede ocultarla, y no se vuelve a publicar.
+  await ana('POST', `/recipes/${own.id}/publish`);
+  const [again] = (await see(admin, '?q=azafran%20des-ana')).recipes;
+  assert.equal((await ana('POST', `/discover/${again.id}/hide`)).status, 403);
+  await admin('POST', `/discover/${again.id}/hide`);
+  assert.equal((await luis('GET', `/discover/${again.id}`)).status, 404);
+  assert.equal((await see(admin, '?q=azafran%20des-ana')).recipes[0].hidden, true);
+  await ana('DELETE', `/recipes/${own.id}/publish`);
+  assert.equal((await ana('POST', `/recipes/${own.id}/publish`)).status, 403);
+  await admin('DELETE', `/discover/${again.id}/hide`);
+  assert.equal((await luis('GET', `/discover/${again.id}`)).status, 200);
+
+  // Las leídas antes esperan a que un administrador las publique.
+  assert.ok((await see(admin)).waiting > 0);
+  assert.equal((await see(ana)).waiting, 0);
+  assert.equal((await ana('POST', '/admin/discover')).status, 403);
+  await admin('POST', '/admin/discover');
+  assert.equal((await see(admin)).waiting, 0);
+  assert.equal((await byUrl(luis, quiet)).title, AI_RECIPE.title);
+});
+
+test('descubrir va por páginas', () => {
+  const own = openDb(':memory:');
+  for (let i = 1; i <= 5; i++) own.saveOriginal(`https://a.example/${i}`, { ...AI_RECIPE, title: `R${i}` });
+  own.publishOriginals();
+  const page = (before) => own.discover({ before, limit: 2 });
+  const titles = (list) => list.map((r) => r.title);
+  const first = page(null);
+  const second = page(first.at(-1).id);
+  assert.deepEqual([titles(first), titles(second), titles(page(second.at(-1).id))], [['R5', 'R4'], ['R3', 'R2'], ['R1']]);
+});

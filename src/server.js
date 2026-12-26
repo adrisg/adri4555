@@ -75,6 +75,7 @@ const ImportBody = z.object({
   title: z.string().optional(),
   text: z.string().optional(),
   url: z.string().optional(),
+  publish: z.boolean().optional(), // Solo si se le ha avisado de que saldrá en Descubrir.
   images: z
     .array(z.object({ mediaType: z.enum(['image/jpeg', 'image/png', 'image/webp']), data: z.base64() }))
     .max(5)
@@ -149,15 +150,25 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
   }
   function copyTo(cookbookId, recipe, user) {
     const cookbook = requireCookbook(cookbookId, user);
-    if (recipe.sourceUrl && db.findByUrl(cookbook.id, recipe.sourceUrl)) {
-      throw new UserError(409, `La receta ya está en «${cookbook.name}».`);
-    }
+    if (existingCopy(cookbook.id, recipe)) throw new UserError(409, `La receta ya está en «${cookbook.name}».`);
     return db.copyRecipe(recipe.id, cookbook.id, user.id);
   }
 
   function requireLinked(id, user) {
     const recipe = requireEditable(id, user);
     if (!recipe.sourceUrl) throw new UserError(400, NO_LINK);
+    return recipe;
+  }
+  // Cada uno publica lo suyo. Lo leído de un enlace, si no se ha modificado, ya sale por el enlace.
+  const canPublish = (recipe, user) => recipe.addedById === user.id && canEdit(recipe, user) && (!recipe.sourceUrl || Boolean(recipe.edited));
+  function requirePublishable(id, user) {
+    const recipe = requireRecipe(id, user);
+    if (!canPublish(recipe, user)) throw new UserError(403, 'Solo puedes publicar las recetas que has añadido tú.');
+    return recipe;
+  }
+  function requireDiscovered(id, user) {
+    const recipe = db.discovered(Number(id));
+    if (!recipe || (recipe.hidden && !user.isAdmin)) throw new UserError(404, 'Esta receta ya no está en Descubrir.');
     return recipe;
   }
   const calculating = new Set(); // Cuentas con un cálculo en marcha: uno cada vez.
@@ -456,7 +467,11 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
       if (recipe) return { recipe };
       // Si ya se leyó alguna vez, se da aquella lectura, aunque la receta se haya editado o borrado.
       const read = link && db.original(link);
-      if (read) return { recipe: db.addRecipe(read, { cookbookId: cookbook.id, userId: user.id, sourceUrl: link }), added: true };
+      if (read) {
+        const added = db.addRecipe(read, { cookbookId: cookbook.id, userId: user.id, sourceUrl: link });
+        if (shared.publish) db.publish(added);
+        return { recipe: added, added: true };
+      }
       const waiting = link && db.jobs(user.id).find((j) => j.link === link && j.cookbookId === cookbook.id);
       if (waiting) {
         if (waiting.status === 'failed') queue.retry(waiting.id);
@@ -488,7 +503,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
       const hidden = !inCookbooks(recipe, user) && { cookbookId: null, cookbookName: null, cookbookOwnerId: null };
       const editable = canEdit(recipe, user);
       const originalTitle = (inCookbooks(recipe, user) && db.originalOf(recipe.id)?.recipe.title) || null;
-      return { ...recipe, ...hidden, alsoIn: db.alsoIn(recipe.id, user.id), originalTitle, language: baseLanguage(recipe.language), translation: translationFor(recipe, user), canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id), nutritionRequested: editable && db.hasNutritionRequest(recipe.id) };
+      return { ...recipe, ...hidden, alsoIn: db.alsoIn(recipe.id, user.id), originalTitle, language: baseLanguage(recipe.language), translation: translationFor(recipe, user), canEdit: editable, shareToken: editable ? db.shareToken(recipe.id) : null, rereadRequested: editable && db.hasRereadRequest(recipe.id), nutritionRequested: editable && db.hasNutritionRequest(recipe.id), canPublish: canPublish(recipe, user), published: db.publication(recipe.id)?.hidden === 0 };
     }],
     ['POST', '/recipes/:id/copy', async ({ req, user, ids: [id] }) => {
       const { cookbookId } = await readBody(req, Copy);
@@ -557,6 +572,53 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     ['GET', '/admin/recipes', ({ user }) => {
       requireAdmin(user);
       return db.everyRecipe();
+    }],
+    // Descubrir: lo ven todas las cuentas. De los enlaces no se dice quién los leyó.
+    ['GET', '/discover', ({ user, query }) => {
+      const found = db.discover({ query: query.get('q') ?? '', before: Number(query.get('before')) || null, hidden: user.isAdmin, limit: DISCOVER_PAGE + 1 });
+      return {
+        recipes: found.slice(0, DISCOVER_PAGE).map(withTitle(user)).map(({ id, title, image, author, totalMinutes, hidden, ingredients }) => ({ id, title, image, author, totalMinutes, hidden, ingredients: ingredients.length })),
+        more: found.length > DISCOVER_PAGE,
+        waiting: user.isAdmin ? db.unpublishedOriginals() : 0,
+      };
+    }],
+    ['GET', '/discover/:id', ({ user, ids: [id] }) => {
+      const { recipeId, same, sources, audio, edited, ...recipe } = requireDiscovered(id, user);
+      const mine = db.ownCopy({ sourceUrl: recipe.sourceUrl, same }, user.id);
+      return {
+        ...recipe,
+        language: baseLanguage(recipe.language),
+        translation: translationFor(recipe, user),
+        mine: mine ? { id: mine.id, cookbookName: mine.cookbookName } : null,
+      };
+    }],
+    ['POST', '/discover/:id/copy', async ({ req, user, ids: [id] }) => {
+      const { cookbookId } = await readBody(req, Copy);
+      const { recipeId, sourceUrl } = requireDiscovered(id, user);
+      if (recipeId) return copyTo(cookbookId, db.anyRecipe(recipeId), user);
+      const cookbook = requireCookbook(cookbookId, user);
+      if (db.findByUrl(cookbook.id, sourceUrl)) throw new UserError(409, `La receta ya está en «${cookbook.name}».`);
+      return db.addRecipe(db.original(sourceUrl), { cookbookId: cookbook.id, userId: user.id, sourceUrl });
+    }],
+    ['POST', '/discover/:id/hide', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      db.hideDiscovered(requireDiscovered(id, user).id, true);
+    }],
+    ['DELETE', '/discover/:id/hide', ({ user, ids: [id] }) => {
+      requireAdmin(user);
+      db.hideDiscovered(requireDiscovered(id, user).id, false);
+    }],
+    ['POST', '/admin/discover', ({ user }) => {
+      requireAdmin(user);
+      db.publishOriginals();
+    }],
+    ['POST', '/recipes/:id/publish', ({ user, ids: [id] }) => {
+      const recipe = requirePublishable(id, user);
+      if (db.publication(recipe.id)?.hidden) throw new UserError(403, 'Un administrador la ha quitado de Descubrir.');
+      db.publish(recipe);
+    }],
+    ['DELETE', '/recipes/:id/publish', ({ user, ids: [id] }) => {
+      db.unpublish(requirePublishable(id, user).id);
     }],
     ['GET', '/admin/translations', ({ user }) => {
       requireAdmin(user);
@@ -680,6 +742,7 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
   });
 }
 
+const DISCOVER_PAGE = 40;
 const NO_LINK = 'Esta receta no viene de un enlace. Compártela otra vez.';
 const escapeHtml = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 

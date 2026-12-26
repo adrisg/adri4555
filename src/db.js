@@ -109,6 +109,14 @@ export function openDb(path) {
     recipe_id INTEGER NOT NULL UNIQUE REFERENCES recipes ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE
   )`);
+  // Recetas publicadas en Descubrir: la lectura de un enlace (url) o una receta de alguien (recipe_id).
+  // Las que oculta un administrador siguen aquí, para que no se vuelvan a publicar solas.
+  db.exec(`CREATE TABLE IF NOT EXISTS discover (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT UNIQUE,
+    recipe_id INTEGER UNIQUE REFERENCES recipes ON DELETE CASCADE,
+    hidden INTEGER NOT NULL DEFAULT 0
+  )`);
   // Las que un administrador ha decidido no traducir.
   db.exec('CREATE TABLE IF NOT EXISTS untranslated (hash TEXT PRIMARY KEY)');
 
@@ -200,6 +208,14 @@ export function openDb(path) {
       (SELECT count(*) FROM recipes WHERE cookbook_id = c.id) AS recipeCount
     FROM cookbooks c JOIN users o ON o.id = c.owner_id JOIN members m ON m.cookbook_id = c.id AND m.user_id = ?`;
   const toCookbook = (row) => row && { ...row, personal: Boolean(row.personal) };
+
+  // Una receta modificada que ha vuelto a su original no sale aparte: ya está la del enlace.
+  const DISCOVER = `SELECT d.id, d.url, d.hidden, d.recipe_id, coalesce(r.data, o.data) AS data, coalesce(d.url, r.source_url) AS source_url, r.same, u.username AS author
+    FROM discover d LEFT JOIN recipes r ON r.id = d.recipe_id LEFT JOIN users u ON u.id = r.added_by LEFT JOIN originals o ON o.url = d.url
+    WHERE coalesce(r.data, o.data) IS NOT NULL
+      AND NOT (r.id IS NOT NULL AND json_extract(r.data, '$.edited') IS NULL AND EXISTS (SELECT 1 FROM originals WHERE url = r.source_url))`;
+  const toDiscover = (row) =>
+    row && { ...JSON.parse(row.data), id: row.id, recipeId: row.recipe_id, sourceUrl: row.source_url, same: row.same, author: row.author, hidden: Boolean(row.hidden) };
 
   function createCookbook(name, ownerId, personal = 0) {
     const id = run('INSERT INTO cookbooks (name, owner_id, personal) VALUES (?, ?, ?)', name, ownerId, personal).lastInsertRowid;
@@ -344,6 +360,35 @@ export function openDb(path) {
       run('INSERT OR REPLACE INTO translations VALUES (?, ?, ?)', textHash(recipe), language, JSON.stringify(translated));
       run('UPDATE recipes SET search = ? WHERE same = ?', searchText(recipe), recipe.same);
     },
+    // Descubrir, de lo último publicado a lo primero.
+    discover({ query = '', before = null, hidden = false, limit }) {
+      const words = fold(query).split(/\s+/).filter(Boolean);
+      const found = [];
+      for (const row of db.prepare(`${DISCOVER} AND (d.hidden = 0 OR ?) AND (? IS NULL OR d.id < ?) ORDER BY d.id DESC`).iterate(hidden ? 1 : 0, before, before)) {
+        const recipe = toDiscover(row);
+        if (words.length) {
+          const text = searchText(recipe);
+          if (!words.every((w) => text.includes(w))) continue;
+        }
+        if (found.push(recipe) >= limit) break;
+      }
+      return found;
+    },
+    discovered: (id) => toDiscover(get(`${DISCOVER} AND d.id = ?`, id)),
+    // De un enlace se publica lo leído, una sola vez; de lo demás, la receta de quien la añadió.
+    publish({ id, sourceUrl, edited }) {
+      if (sourceUrl && !edited && api.original(sourceUrl)) run('INSERT OR IGNORE INTO discover (url) VALUES (?)', sourceUrl);
+      else run('INSERT OR IGNORE INTO discover (recipe_id) VALUES (?)', id);
+    },
+    publication: (recipeId) => get('SELECT id, hidden FROM discover WHERE recipe_id = ?', recipeId),
+    unpublish: (recipeId) => run('DELETE FROM discover WHERE recipe_id = ? AND hidden = 0', recipeId),
+    hideDiscovered: (id, hidden) => run('UPDATE discover SET hidden = ? WHERE id = ?', hidden ? 1 : 0, id).changes > 0,
+    // Enlaces leídos antes de que existiera Descubrir, cuando no se avisaba de que se publicaban.
+    unpublishedOriginals: () => get('SELECT count(*) AS n FROM originals WHERE url NOT IN (SELECT url FROM discover WHERE url IS NOT NULL)').n,
+    publishOriginals: () => run('INSERT OR IGNORE INTO discover (url) SELECT url FROM originals ORDER BY rowid'),
+    // La que ya tiene esa persona, si la tiene.
+    ownCopy: ({ sourceUrl, same }, userId) =>
+      toRecipe(get(`${RECIPES} JOIN members m ON m.cookbook_id = r.cookbook_id AND m.user_id = ? WHERE r.source_url = ? OR r.same = ? ORDER BY r.id`, userId, sourceUrl, same)),
     // Recetas en otro idioma que esperan a que un administrador las traduzca al español. Cada una sale una vez.
     pendingTranslations: () =>
       all(`SELECT max(id) AS id, source_url AS sourceUrl, data FROM recipes WHERE json_extract(data, '$.language') NOT LIKE 'es%' GROUP BY same ORDER BY 1 DESC`)
