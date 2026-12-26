@@ -292,7 +292,8 @@ function openAdd() {
     },
   }, text, targets[0].row, !me.reads.unlimited && el('p', { className: 'muted', textContent: readsLeft() }), el('p', { className: 'muted', textContent: 'Lo que lea la app se publicará en Descubrir.' }), problem, read, pick, photo);
 
-  const title = field('Nombre de la receta', { required: false, maxLength: 200, placeholder: 'Por ejemplo, Tortilla de patatas', autofocus: true });
+  // En el móvil no se entra directamente a escribir: saltaría el teclado y taparía las pestañas.
+  const title = field('Nombre de la receta', { required: false, maxLength: 200, placeholder: 'Por ejemplo, Tortilla de patatas', autofocus: matchMedia('(pointer: fine)').matches });
   const creating = el('form', {
     onsubmit: (event) => {
       event.preventDefault();
