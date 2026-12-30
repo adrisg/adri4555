@@ -65,11 +65,13 @@ label input, label textarea, label select { margin-top: .35rem; font-weight: 400
 /* Cabecera de cada pantalla */
 .top { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-height: 3rem; margin-bottom: 1.25rem; }
 /* Los botones de arriba se quedan a mano, flotando sobre la receta. */
-.top:has(> .round) { position: sticky; top: calc(.75rem + env(safe-area-inset-top)); z-index: 2; pointer-events: none; }
-.top:has(> .round) > * { pointer-events: auto; }
+.top:has(.round) { position: sticky; top: calc(.75rem + env(safe-area-inset-top)); z-index: 2; pointer-events: none; }
+.top:has(.round) > * { pointer-events: auto; }
 /* Difumina lo que pasa por debajo, para que no se cruce con los botones. */
-main .top:has(> .round)::before, .screen .top:has(> .round)::before { content: ''; position: absolute; inset: -1.75rem -1.25rem -1rem; z-index: -1; background: linear-gradient(var(--bg) 45%, transparent); }
-.top:has(> .round) > .quiet { background: var(--glass); backdrop-filter: var(--blur); box-shadow: 0 0 0 1px var(--edge), var(--lift); }
+main .top:has(.round)::before, .screen .top:has(.round)::before { content: ''; position: absolute; inset: -1.75rem -1.25rem -1rem; z-index: -1; background: linear-gradient(var(--bg) 45%, transparent); }
+.top:has(.round) .quiet { background: var(--glass); backdrop-filter: var(--blur); box-shadow: 0 0 0 1px var(--edge), var(--lift); }
+.top.wraps { flex-wrap: wrap; }
+.top.wraps > div { display: flex; gap: .75rem; margin-left: auto; }
 .search { position: relative; margin-block: 1.25rem; }
 .search svg { position: absolute; left: 1.1rem; top: 50%; translate: 0 -50%; color: var(--muted); pointer-events: none; }
 .search input { padding-left: 3.25rem; border-radius: 99rem; }
@@ -103,8 +105,9 @@ main .top:has(> .round)::before, .screen .top:has(> .round)::before { content: '
 /* Utensilios */
 .chips { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0 1.5rem; }
 .chip { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.75rem; padding: .35rem 1rem; border: 1px solid var(--line); border-radius: 99rem; color: var(--text); font-weight: 500; text-decoration: none; cursor: pointer; }
+button.chip { background: none; }
 .chip span { color: var(--muted); }
-.chip[aria-current], .chip:has(:checked) { background: var(--text); border-color: var(--text); color: var(--bg); }
+.chip[aria-current], .chip[aria-pressed=true], .chip:has(:checked) { background: var(--text); border-color: var(--text); color: var(--bg); }
 .chip[aria-current] span { color: inherit; }
 .chip input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; padding: 0; opacity: 0; }
 .chip:has(:focus-visible) { outline: 3px solid var(--text); outline-offset: 2px; }
@@ -294,6 +297,16 @@ dialog::backdrop { background: rgb(0 0 0 / .4); opacity: var(--shade, 1); }
 .ingredients input:checked::after { content: ''; width: .4rem; height: .75rem; margin-top: -.15rem; border: solid var(--bg); border-width: 0 2.5px 2.5px 0; rotate: 45deg; }
 .ingredients span { transition: color .25s; }
 .ingredients :checked + span { color: var(--muted); text-decoration: line-through; }
+.shopping li { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.shopping label { flex: 1; min-width: 0; border: 0; }
+.shopping label span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.shopping small { display: block; font-size: .85rem; }
+.shopping b { flex: none; max-width: 45%; font-weight: 600; text-align: right; }
+.shopping :checked ~ b { color: var(--muted); font-weight: 400; }
+.shopping li .round { flex: none; background: none; }
+.add-extra { display: flex; align-items: center; gap: .5rem; margin: 1.25rem 0 .5rem; }
+.add-extra input { flex: 1; min-width: 0; margin: 0; }
+.add-extra .round { flex: none; }
 .part + .part { margin-top: 2rem; }
 .part h3 { margin: 0 0 1rem; font-size: 1.1rem; font-weight: 600; }
 .part h3:has(+ .ingredients) { margin-bottom: .25rem; }

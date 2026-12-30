@@ -32,6 +32,19 @@ export const CALENDAR_TABLES = `
     reaction TEXT NOT NULL,
     PRIMARY KEY (entry_id, user_id)
   );
+  -- Lo ya comprado de cada plato, por el texto del ingrediente: si cambia la receta, vuelve a la lista.
+  CREATE TABLE IF NOT EXISTS bought (
+    entry_id INTEGER NOT NULL REFERENCES entries ON DELETE CASCADE,
+    line TEXT NOT NULL,
+    PRIMARY KEY (entry_id, line)
+  );
+  -- Lo que se añade a mano a la lista de la compra. No es de ninguna fecha.
+  CREATE TABLE IF NOT EXISTS shopping_extras (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_id INTEGER NOT NULL REFERENCES calendars ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    bought INTEGER NOT NULL DEFAULT 0
+  );
   CREATE INDEX IF NOT EXISTS entries_by_day ON entries (calendar_id, day);
   CREATE INDEX IF NOT EXISTS entries_by_recipe ON entries (recipe_id);
 `;
@@ -103,6 +116,16 @@ export function createCalendars({ get, all, run, transaction }) {
       else run('DELETE FROM reactions WHERE entry_id = ? AND user_id = ?', entryId, userId);
       return true;
     },
+    entry: (calendarId, id) => get('SELECT id, recipe_id AS recipeId FROM entries WHERE calendar_id = ? AND id = ?', calendarId, id),
+    bought: (entryId) => new Set(all('SELECT line FROM bought WHERE entry_id = ?', entryId).map((b) => b.line)),
+    setBought: (list, isBought) =>
+      transaction(() => {
+        for (const [entryId, line] of list) run(isBought ? 'INSERT OR IGNORE INTO bought VALUES (?, ?)' : 'DELETE FROM bought WHERE entry_id = ? AND line = ?', entryId, line);
+      }),
+    extras: (id) => all('SELECT id, text, bought FROM shopping_extras WHERE calendar_id = ? ORDER BY id', id).map((e) => ({ ...e, bought: Boolean(e.bought) })),
+    addExtra: (id, text) => Number(run('INSERT INTO shopping_extras (calendar_id, text) VALUES (?, ?)', id, text).lastInsertRowid),
+    setExtra: (calendarId, id, isBought) => run('UPDATE shopping_extras SET bought = ? WHERE calendar_id = ? AND id = ?', isBought ? 1 : 0, calendarId, id).changes > 0,
+    removeExtra: (calendarId, id) => run('DELETE FROM shopping_extras WHERE calendar_id = ? AND id = ?', calendarId, id).changes > 0,
     removeEntry: (calendarId, id) => run('DELETE FROM entries WHERE calendar_id = ? AND id = ?', calendarId, id).changes > 0,
   };
 }

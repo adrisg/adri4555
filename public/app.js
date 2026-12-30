@@ -22,6 +22,7 @@ const ICONS = {
   close: 'M6 6l12 12M18 6L6 18',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5',
   calendar: 'M4 6h16v14H4zM4 10.500h16M8 3.500v4M16 3.500v4',
+  cart: 'M3 4h2.500l2.200 11h10l2-8H6.300M9 19.500h.01M16.500 19.500h.01',
   pencil: 'M4 20l1-4L16 5l3 3L8 19z',
   settings: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4.500v5M8 14.500v5',
   share: 'M12 15V4M8 7.500L12 3.500l4 3.500M6 11H5v9h14v-9h-1',
@@ -1943,9 +1944,11 @@ async function calendarScreen(id) {
   poll(refresh, 15_000);
 
   return [
-    el('div', { className: 'top' },
+    el('div', { className: 'top wraps' },
       el('h1', { textContent: calendar.name }),
-      iconLink('settings', 'Ajustes del calendario', `#/calendario/${current}/ajustes`),
+      el('div', {},
+        el('a', { className: 'button quiet', href: `#/calendario/${current}/compra` }, icon('cart'), 'Compra'),
+        iconLink('settings', 'Ajustes del calendario', `#/calendario/${current}/ajustes`)),
     ),
     calendars.length > 1 && el('nav', { className: 'chips strip' }, calendars.map((c) => {
       const chip = el('a', { className: 'chip', href: `#/calendario/${c.id}`, textContent: c.name });
@@ -1955,6 +1958,161 @@ async function calendarScreen(id) {
     views,
     nav,
     board,
+  ];
+}
+
+// ---------- Lista de la compra ----------
+
+const PERIODS = [['7 días', 7], ['14 días', 14], ['30 días', 30]];
+
+async function shoppingScreen(id) {
+  // El periodo elegido se recuerda mientras no haya pasado, para volver a la misma lista desde la tienda.
+  const saved = `compra-${me.user.id}-${id}`;
+  let range = JSON.parse(localStorage.getItem(saved) ?? 'null');
+  if (!range || range.to < today()) range = { from: today(), to: addDays(today(), 6) };
+  const load = ({ from, to }) => api(`/calendars/${id}/shopping?from=${from}&to=${to}`);
+  let list = await load(range);
+
+  const from = field('Desde', { type: 'date', value: range.from });
+  const to = field('Hasta', { type: 'date', value: range.to });
+  const periods = el('div', { className: 'chips' });
+  const problem = problemLine();
+  const box = el('div', { className: 'shopping' });
+
+  // Lo que se toca se ve al momento. Hasta que el servidor lo sabe, no se pide la lista otra vez.
+  let sending = 0;
+  let asked = 0;
+  async function refresh() {
+    const screen = turn;
+    const mine = ++asked;
+    const period = range;
+    const fresh = await load(period);
+    if (screen !== turn) return;
+    if (mine === asked && period === range && !sending) {
+      const changed = JSON.stringify(fresh) !== JSON.stringify(list);
+      list = fresh;
+      if (changed) fill();
+    }
+    poll(refresh, 10_000);
+  }
+  async function change(request) {
+    sending++;
+    try {
+      await request();
+    } finally {
+      sending--;
+      if (!sending) await refresh();
+    }
+  }
+  let latest = 0;
+  const choose = (wanted) => attempt(async () => {
+    problem.hidden = true;
+    if (!wanted.from || !wanted.to) return;
+    const mine = ++latest;
+    try {
+      const loaded = await load(wanted);
+      if (mine !== latest) return;
+      list = loaded;
+      range = wanted;
+      [from.input.value, to.input.value] = [range.from, range.to];
+      localStorage.setItem(saved, JSON.stringify(range));
+      fill();
+    } catch (err) {
+      if (err.status !== 400) throw err;
+      if (mine === latest) problem.show(err.message);
+    }
+  })();
+  for (const { input } of [from, to]) input.addEventListener('change', () => choose({ from: from.input.value, to: to.input.value }));
+
+  function row(item, { text, detail, amount, send: sendIt, remove }) {
+    const check = el('input', { type: 'checkbox', checked: item.bought });
+    check.addEventListener('change', attempt(async () => {
+      item.bought = check.checked;
+      fill();
+      await change(() => sendIt(item.bought));
+    }));
+    return el('li', {},
+      el('label', {}, check, el('span', {}, text, detail && el('small', { className: 'muted', textContent: detail })), amount && el('b', { textContent: amount })),
+      remove && iconButton('close', `Quitar ${text}`, attempt(remove)));
+  }
+  const rows = () => [
+    ...list.items.map((item) => [item, row(item, {
+      text: item.name,
+      amount: item.amount,
+      detail: item.dishes.join(', '),
+      send: (bought) => send('PUT', `/calendars/${id}/shopping`, { lines: item.lines, bought }),
+    })]),
+    ...list.extras.map((item) => [item, row(item, {
+      text: item.text,
+      send: (bought) => send('PUT', `/calendars/${id}/extras/${item.id}`, { bought }),
+      remove: () => {
+        list.extras = list.extras.filter((e) => e !== item);
+        fill();
+        return change(() => send('DELETE', `/calendars/${id}/extras/${item.id}`));
+      },
+    })]),
+  ];
+  function fill() {
+    periods.replaceChildren(...PERIODS.map(([label, days]) => {
+      const chip = el('button', { type: 'button', className: 'chip', textContent: label, onclick: () => choose({ from: today(), to: addDays(today(), days - 1) }) });
+      chip.setAttribute('aria-pressed', range.from === today() && range.to === addDays(today(), days - 1));
+      return chip;
+    }));
+    const all = rows();
+    const pending = all.filter(([item]) => !item.bought).map(([, node]) => node);
+    const bought = all.filter(([item]) => item.bought).map(([, node]) => node);
+    box.replaceChildren(...[
+      !list.dishCount && el('div', { className: 'empty' },
+        el('strong', { textContent: 'No hay recetas en esos días' }),
+        el('p', { className: 'muted', textContent: 'Añádelas en el calendario y aquí saldrán sus ingredientes.' })),
+      pending.length > 0 && el('ul', { className: 'ingredients' }, pending),
+      !pending.length && bought.length > 0 && el('p', { className: 'muted', textContent: 'Ya está todo comprado.' }),
+      bought.length > 0 && el('h2', { textContent: 'Comprado' }),
+      bought.length > 0 && el('ul', { className: 'ingredients' }, bought),
+      list.without.length > 0 && el('p', { className: 'muted', textContent: `Sin ingredientes en el calendario: ${list.without.join(', ')}. Añade a mano lo que haga falta.` }),
+    ].filter(Boolean));
+  }
+  fill();
+  poll(refresh, 10_000); // Para ver lo que marcan los demás.
+
+  const extra = el('input', { type: 'text', maxLength: 200, placeholder: 'Añadir otra cosa', enterKeyHint: 'done' });
+  extra.setAttribute('aria-label', 'Añadir otra cosa a la lista');
+  const adding = el('form', {
+    className: 'add-extra',
+    onsubmit: attempt(async (event) => {
+      event.preventDefault();
+      const text = extra.value.trim();
+      if (!text) return;
+      extra.value = '';
+      try {
+        await change(() => send('POST', `/calendars/${id}/extras`, { text }));
+      } catch (err) {
+        extra.value ||= text;
+        throw err;
+      }
+    }),
+  }, extra, iconButton('plus', 'Añadir a la lista'));
+  adding.lastChild.type = 'submit';
+
+  const share = attempt(async () => {
+    const lines = [...list.items.filter((i) => !i.bought).map((i) => (i.amount ? `${i.name}: ${i.amount}` : i.name)), ...list.extras.filter((e) => !e.bought).map((e) => e.text)];
+    if (!lines.length) return say('No queda nada por comprar.');
+    const text = `Lista de la compra\n${lines.map((l) => `- ${l}`).join('\n')}`;
+    if (navigator.share) return navigator.share({ text }).catch(() => {}); // Cerrar el menú de compartir no es un fallo.
+    await copyText(text, document.body);
+    say('Lista copiada.');
+  });
+
+  return [
+    el('div', { className: 'top' }, iconLink('back', 'Volver al calendario', `#/calendario/${id}`), iconButton('share', 'Enviar la lista', share)),
+    el('div', { className: 'narrow' },
+      el('h1', { textContent: 'Lista de la compra' }),
+      el('p', { className: 'muted', textContent: list.name }),
+      periods,
+      el('div', { className: 'times' }, from.row, to.row),
+      problem,
+      adding,
+      box),
   ];
 }
 
@@ -2240,6 +2398,7 @@ async function render() {
     else if (page === 'todas') nodes = id ? await (sub === 'original' ? originalScreen(id, `#/todas/${id}`, '/admin/recipes') : everyRecipeScreen(id, sub === 'guardada')) : await everyScreen();
     else if (page === 'utensilios') nodes = await utensilsScreen(id && decodeURIComponent(id));
     else if (page === 'calendario' && sub === 'ajustes') nodes = await calendarSettingsScreen(id);
+    else if (page === 'calendario' && sub === 'compra') nodes = await shoppingScreen(id);
     else if (page === 'calendario') nodes = await calendarScreen(id);
     else if (page === 'recetarios') nodes = cookbooksScreen();
     else if (page === 'recetario' && sub === 'personas') nodes = await peopleScreen(id);

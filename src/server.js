@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createAuth, normalizeUsername } from './auth.js';
 import { REACTIONS } from './calendars.js';
+import { shoppingList } from './shopping.js';
 import { UserError } from './errors.js';
 import { imageType } from './fetch-page.js';
 import { sharedLink } from './import.js';
@@ -64,6 +65,11 @@ const EditedCalendar = z.object({
 const NewEntry = z.object({ day: Day, mealId: z.number().int(), recipeId: z.number().int().optional(), title: Text(200).optional() });
 const Role = z.object({ isAdmin: z.boolean() });
 const Reaction = z.object({ reaction: z.enum(REACTIONS).nullable() });
+const Bought = z.object({ bought: z.boolean() });
+const BoughtLines = Bought.extend({ lines: z.array(z.tuple([z.int(), z.int().min(0)])).min(1).max(2000) });
+const NewExtra = z.object({ text: Text(200).min(1) });
+const MAX_SHOPPING_DAYS = 92;
+const NOT_LISTED = 'Ya no está en la lista.';
 const BAD_RECIPE = 'Revisa la receta: hace falta un nombre, y hay algún dato no válido o demasiado largo.';
 const Limit = z.number().int().min(0).max(100_000);
 const DefaultReads = z.object({ limit: Limit });
@@ -456,6 +462,50 @@ export function createApp({ db, queue, estimateNutrition, translate, updates = c
     }],
     ['DELETE', '/calendars/:id/entries/:id', ({ user, ids: [id, entryId] }) => {
       if (!db.removeEntry(requireCalendarAdmin(id, user).id, Number(entryId))) throw new UserError(404, 'Ya no estaba en el calendario.');
+    }],
+    // La lista de la compra es de todo el calendario: cualquiera de su gente puede marcar y añadir.
+    ['GET', '/calendars/:id/shopping', ({ user, ids: [id], query }) => {
+      const calendar = requireCalendar(id, user);
+      const [from, to] = ['from', 'to'].map((name) => Day.safeParse(query.get(name)).data);
+      if (!from || !to || from > to) throw new UserError(400, 'Elige dos fechas, y que la segunda no sea anterior a la primera.');
+      if ((Date.parse(to) - Date.parse(from)) / 86_400_000 >= MAX_SHOPPING_DAYS) throw new UserError(400, 'Elige como mucho tres meses.');
+      const dishes = [];
+      const without = new Set(); // Lo que no trae ingredientes, para que se note que falta.
+      for (const entry of db.entries(calendar.id, from, to)) {
+        const recipe = entry.recipeId && db.recipe(entry.recipeId, user.id);
+        if (!recipe?.ingredients.length) {
+          without.add(entry.title);
+          continue;
+        }
+        const shown = translationFor(recipe, user) ?? recipe;
+        const bought = db.bought(entry.id);
+        dishes.push({ id: entry.id, title: shown.title, ingredients: shown.ingredients, bought: recipe.ingredients.map((line) => bought.has(line)) });
+      }
+      return { id: calendar.id, name: calendar.name, dishCount: dishes.length, items: shoppingList(dishes), extras: db.extras(calendar.id), without: [...without] };
+    }],
+    ['PUT', '/calendars/:id/shopping', async ({ req, user, ids: [id] }) => {
+      const { lines, bought } = await readBody(req, BoughtLines);
+      const calendar = requireCalendar(id, user);
+      const found = lines.map(([entryId, i]) => {
+        const recipeId = db.entry(calendar.id, entryId)?.recipeId;
+        const line = recipeId && db.recipe(recipeId, user.id)?.ingredients[i];
+        return line ? [entryId, line] : null;
+      }).filter(Boolean);
+      if (!found.length) throw new UserError(404, NOT_LISTED);
+      db.setBought(found, bought);
+    }],
+    ['POST', '/calendars/:id/extras', async ({ req, user, ids: [id] }) => {
+      const { text } = await readBody(req, NewExtra, 'Escribe qué hay que comprar, en 200 letras como mucho.');
+      const calendar = requireCalendar(id, user);
+      if (db.extras(calendar.id).length >= 200) throw new UserError(400, 'La lista está llena. Quita antes lo que ya no haga falta.');
+      return { id: db.addExtra(calendar.id, text) };
+    }],
+    ['PUT', '/calendars/:id/extras/:id', async ({ req, user, ids: [id, extraId] }) => {
+      const { bought } = await readBody(req, Bought);
+      if (!db.setExtra(requireCalendar(id, user).id, Number(extraId), bought)) throw new UserError(404, NOT_LISTED);
+    }],
+    ['DELETE', '/calendars/:id/extras/:id', ({ user, ids: [id, extraId] }) => {
+      if (!db.removeExtra(requireCalendar(id, user).id, Number(extraId))) throw new UserError(404, NOT_LISTED);
     }],
     ['POST', '/import', async ({ req, user }) => {
       const { cookbookId, ...shared } = await readBody(req, ImportBody, 'No se ha entendido lo compartido.');
