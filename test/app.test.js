@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readIngredient, shoppingList } from '../src/shopping.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -1214,6 +1215,74 @@ test('descubrir: lo leído se publica avisando, y lo propio si se quiere', async
   await admin('POST', '/admin/discover');
   assert.equal((await see(admin)).waiting, 0);
   assert.equal((await byUrl(luis, quiet)).title, AI_RECIPE.title);
+});
+
+test('los ingredientes se juntan y se suman para la compra', () => {
+  const read = (line) => { const { amount, unit, key } = readIngredient(line); return [amount, unit, key]; };
+  for (const [a, b] of [['2 tomates', 'Un tomate maduro'], ['1/2 cebolla, picada', 'media cebolla grande'], ['Sal al gusto', 'una pizca de sal (para la salsa)'], ['1 nuez', '3 nueces'], ['Hojas de laurel', '2 hojas de laurel'], ['2 cdas. de aceite de oliva', '1 cucharada sopera de aceite de oliva virgen extra']]) {
+    assert.equal(read(a)[2], read(b)[2], `${a} = ${b}`);
+  }
+  assert.notEqual(read('tomate triturado')[2], read('tomate')[2]);
+  assert.notEqual(read('Sal, pimienta y aceite')[2], read('sal')[2], 'no se pierde lo que va detrás de una coma');
+  assert.deepEqual([read('1 y 1/2 kg de harina'), read('1.000 g de harina'), read('1½ tazas de harina'), read('2-3 huevos'), read('2 limones'), read('Unos 200 g de queso')].map(([n, unit]) => [n, unit]),
+    [[1500, 'g'], [1000, 'g'], [1.5, 'taza'], [3, ''], [2, ''], [200, 'g']]);
+  const dish = (id, title, ingredients, done = []) => ({ id, title, ingredients, bought: ingredients.map((i) => done.includes(i)) });
+  const list = shoppingList([
+    dish(1, 'Tortilla', ['600 g de patatas', '6 huevos', 'Para servir:', 'Agua', '2 latas de 400 g de tomate', 'Sal'], ['Sal']),
+    dish(2, 'Guiso', ['0,6 kg de patata', '2 patatas', '1 huevo', '1 lata de 200 g de tomate', 'Aceite', '2 cucharadas de aceite', '1 pizca de sal']),
+  ]);
+  assert.deepEqual(list.map((i) => [i.name, i.amount, i.bought]), [
+    ['Aceite', '2 cucharadas + un poco más', false], ['Huevo', '7', false], ['Patata', '1,2 kg + 2 uds.', false],
+    ['Sal', '', true], ['Sal', '', false], ['Tomate', '2 latas de 400 g + 1 lata de 200 g', false],
+  ]);
+  assert.deepEqual([list[2].dishes, list[2].lines], [['Tortilla', 'Guiso'], [[1, 0], [2, 0], [2, 1]]]);
+});
+
+test('lista de la compra del calendario', async () => {
+  const [ana, luis, otro] = await Promise.all(['compra-ana', 'compra-luis', 'compra-otro'].map(newAccount));
+  const casa = (await ana('POST', '/calendars', { name: 'Casa' })).body;
+  const path = `/calendars/${casa.id}`;
+  await ana('POST', `${path}/members`, { username: 'compra-luis' });
+  const book = (await ana('GET', '/me')).body.cookbooks[0].id;
+  const recipe = (title, ingredients) => ({ title, summary: '', servings: '', prepMinutes: null, cookMinutes: null, totalMinutes: null, ingredients, steps: ['Hazlo.'], utensils: [], notes: '' });
+  const create = async (...args) => (await ana('POST', `/cookbooks/${book}/recipes`, recipe(...args))).body.id;
+  const [tortilla, guiso] = [await create('Tortilla', ['6 huevos', '500 g de patatas']), await create('Guiso', ['1 kg de patatas'])];
+  const plan = (day, what) => ana('POST', `${path}/entries`, { day, mealId: casa.meals[0].id, ...what });
+  await plan('2026-12-21', { recipeId: tortilla });
+  await plan('2026-12-22', { recipeId: tortilla });
+  await plan('2026-12-22', { title: 'Sobras' });
+  const url = (from, to) => `${path}/shopping?from=${from}&to=${to}`;
+  const week = url('2026-12-21', '2026-12-27');
+  const see = async (user, where = week) => (await user('GET', where)).body;
+  const short = ({ items }) => items.map((i) => [i.name, i.amount, i.bought]);
+
+  assert.equal((await otro('GET', week)).status, 404);
+  for (const bad of [`${path}/shopping`, url('2026-12-22', '2026-12-21'), url('2026-01-01', '2026-12-31')]) assert.equal((await ana('GET', bad)).status, 400, bad);
+  const first = await see(luis);
+  assert.deepEqual([short(first), first.without, first.dishCount], [[['Huevos', '12', false], ['Patatas', '1 kg', false]], ['Sobras'], 2]);
+  assert.deepEqual(short(await see(ana, url('2026-12-21', '2026-12-21'))), [['Huevos', '6', false], ['Patatas', '500 g', false]]);
+
+  // Lo que marca uno lo ven los demás. Una receta nueva solo añade lo suyo.
+  const potatoes = first.items[1].lines;
+  assert.equal((await otro('PUT', `${path}/shopping`, { lines: potatoes, bought: true })).status, 404);
+  assert.equal((await luis('PUT', `${path}/shopping`, { lines: potatoes, bought: true })).status, 200);
+  await plan('2026-12-23', { recipeId: guiso });
+  assert.deepEqual(short(await see(ana)), [['Huevos', '12', false], ['Patatas', '1 kg', true], ['Patatas', '1 kg', false]]);
+  await ana('PUT', `${path}/shopping`, { lines: potatoes, bought: false });
+  assert.deepEqual(short(await see(luis)), [['Huevos', '12', false], ['Patatas', '2 kg', false]]);
+  // Los platos de otro calendario no se pueden marcar desde este.
+  const mio = (await otro('POST', '/calendars', { name: 'Mío' })).body;
+  assert.equal((await otro('PUT', `/calendars/${mio.id}/shopping`, { lines: potatoes, bought: true })).status, 404);
+
+  // Lo añadido a mano sale en cualquier fecha.
+  assert.equal((await luis('POST', `${path}/extras`, { text: ' ' })).status, 400);
+  const { id } = (await luis('POST', `${path}/extras`, { text: 'Servilletas' })).body;
+  await ana('PUT', `${path}/extras/${id}`, { bought: true });
+  assert.deepEqual((await see(luis, url('2027-01-01', '2027-01-02'))).extras, [{ id, text: 'Servilletas', bought: true }]);
+  assert.equal((await otro('DELETE', `/calendars/${mio.id}/extras/${id}`)).status, 404);
+  assert.equal((await luis('DELETE', `${path}/extras/${id}`)).status, 200);
+  assert.deepEqual((await see(ana)).extras, []);
+  assert.equal((await ana('DELETE', path)).status, 200);
 });
 
 test('descubrir va por páginas', () => {

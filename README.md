@@ -18,6 +18,7 @@ App para Android: compartes una receta desde cualquier aplicación y queda guard
 - **Calorías y macros:** por ración, de la fuente o calculadas por la IA. Se pueden poner o corregir a mano. Calcularlas en una receta que no las trae lo piden los usuarios y lo aceptan los administradores.
 - **Límite de lecturas:** cada usuario puede leer 30 recetas al mes con la IA. Los administradores, que no tienen límite, cambian ese número para todos o para cada uno, y pueden dar lecturas extra.
 - **Calendario:** planifica las comidas de la semana con recetas o texto libre, y compártelo. Los administradores del calendario deciden qué se come y los demás reaccionan. Se eligen cuántas comidas hay al día, su nombre y su orden.
+- **Lista de la compra:** junta los ingredientes de las recetas del calendario entre dos fechas y suma las cantidades, sin gastar lecturas de la IA. La comparte toda la gente del calendario.
 - **Utensilios:** filtros para encontrar recetas por horno, airfryer, sartén y otros.
 - **Editar:** cada receta la puede corregir quien la añadió o quien creó el recetario.
 - **Volver a leer:** en cada receta que viene de un enlace, repite la lectura.
